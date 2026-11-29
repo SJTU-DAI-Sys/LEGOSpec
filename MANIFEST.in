@@ -2,11 +2,10 @@ include README.md LICENSE version.txt pyproject.toml uv.lock
 recursive-include assets *.svg
 recursive-include configs *.json *.md
 recursive-include docs *.md
-recursive-include scripts *.py *.sh *.yaml *.json *.md
-recursive-include tests/unit *.py *.json *.yaml
-include tests/README.md tests/conftest.py
 prune tmp_exp
 prune wandb
+prune scripts
+prune tests
 prune development
 prune model_publish
 prune .agents

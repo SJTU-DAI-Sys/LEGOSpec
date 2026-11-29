@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from types import SimpleNamespace
 
 import torch
 from torch import nn
@@ -40,6 +39,7 @@ def compute_step(
     microbatch_start=None,
     microbatch_end=None,
     collect_detailed_metrics=False,
+    validation=False,
 ):
     prepared = data if isinstance(data, PreparedLogicalBatch) else None
     data = prepared.materialize() if prepared is not None else data
@@ -77,7 +77,7 @@ def compute_step(
                 layout,
                 session.draft.block_size,
                 query_len=session.draft.ttt_length
-                if session.draft.uses_hidden_feedback
+                if session.draft.backbone_schedule == "autoregressive"
                 else None,
             )
     if layout is not None:
@@ -86,10 +86,18 @@ def compute_step(
         **values,
         layout=layout,
         execution_plan=execution_plan,
-        window_denominators=getattr(session, "planned_window_denominators", None)
-        if prepared is None
-        else prepared.window_denominators,
-        epoch_progress=session.state.phase_step / session.steps_per_epoch,
+        window_denominators=(
+            None
+            if validation
+            else (
+                getattr(session, "planned_window_denominators", None)
+                if prepared is None
+                else prepared.window_denominators
+            )
+        ),
+        epoch_progress=0.0
+        if validation
+        else session.state.phase_step / session.steps_per_epoch,
         collect_detailed_metrics=collect_detailed_metrics,
     )
 
@@ -119,8 +127,9 @@ def _step_values(session, data, microbatch_start=None, microbatch_end=None):
                 data["attention_mask"],
                 data["loss_mask"],
             )
+            media = {"vision": data["vision"]} if "vision" in data else {}
             target_output = session.target.generate_training_data(
-                *target_inputs, return_logits=False
+                *target_inputs, return_logits=False, **media
             )
         (target_hidden_states, last) = prepare_target_features(
             data, target_output, draft, args.require_target_last_hidden
@@ -199,7 +208,7 @@ class TrainingStep(nn.Module):
         self.indexer_recipe = getattr(
             draft_model.config, "indexer_config", recipe.get("indexer")
         )
-        self.selector_enabled = self.loss_branches.is_selector
+        self.lattice_enabled = self.loss_branches.has_base_final
 
     def forward(
         self,
@@ -216,7 +225,9 @@ class TrainingStep(nn.Module):
         **removed_loss_arguments,
     ):
         model = self.draft_model
-        hidden_feedback = getattr(model, "uses_hidden_feedback", False)
+        autoregressive = (
+            getattr(model, "backbone_schedule", "parallel") == "autoregressive"
+        )
         if removed_loss_arguments:
             raise ValueError(
                 "Removed loss arguments: "
@@ -230,7 +241,7 @@ class TrainingStep(nn.Module):
         )
         if layout is None:
             effective_mask = loss_mask
-            if hidden_feedback and context_valid_mask is not None:
+            if autoregressive and context_valid_mask is not None:
                 effective_mask = effective_mask * context_valid_mask
             layout = prepare_sample_epoch_layout(
                 input_ids,
@@ -242,10 +253,8 @@ class TrainingStep(nn.Module):
                 num_anchors=self.num_anchors,
                 seed=torch.initial_seed(),
                 epoch=0,
-                supervision_mode=self.supervision_mode
-                if hidden_feedback
-                else "sampled",
-                minimum_anchor=1 if hidden_feedback else 0,
+                supervision_mode=self.supervision_mode if autoregressive else "sampled",
+                minimum_anchor=1 if autoregressive else 0,
             ).to(input_ids.device)
         original_shape = layout.anchor_positions.shape
         reference_batch_size = original_shape[0]
@@ -270,16 +279,16 @@ class TrainingStep(nn.Module):
                 context_valid_mask,
                 layout,
                 model.block_size,
-                query_len=model.ttt_length if hidden_feedback else model.block_size,
+                query_len=model.ttt_length if autoregressive else model.block_size,
                 plan=execution_plan,
             )
         batch_size, num_anchors = layout.anchor_positions.shape
         supervision_counts = (
             {"supervision/anchors": layout.block_keep_mask.sum().float().detach()}
-            if hidden_feedback
+            if autoregressive
             else {}
         )
-        if hidden_feedback:
+        if autoregressive:
             valid = (
                 torch.ones_like(input_ids, dtype=torch.bool)
                 if context_valid_mask is None
@@ -294,59 +303,35 @@ class TrainingStep(nn.Module):
                 raise ValueError("EAGLE3 anchors require a predecessor hidden")
             if (layout.block_keep_mask & ~layout.prediction_mask.bool().all(-1)).any():
                 raise ValueError("EAGLE3 supervision requires complete blocks")
-            inputs = None
-            hidden = model.forward_hidden_feedback(
-                target_hidden_states,
-                input_ids,
-                valid,
-                layout.anchor_positions,
-                SharedOps(self.embed_tokens, self.lm_head),
-                packed_plan=packed_plan,
-            )
-            from legospec.modeling.draft.contracts import ProposalOutput
-
-            prediction = ProposalOutput(hidden, backbone_hidden_states=hidden)
-            index_aux = None
-        else:
-            noise_ids = input_ids.new_full(
-                (batch_size, num_anchors, model.block_size), self.mask_token_id
-            )
-            anchor_indices = layout.anchor_positions
-            if packed_plan is not None:
-                anchor_indices = (
-                    anchor_indices
-                    + packed_plan.context_offsets[packed_plan.block_sample_ids][None]
-                )
-            noise_ids[..., 0] = input_ids.gather(1, anchor_indices).masked_fill(
-                ~layout.block_keep_mask, self.mask_token_id
-            )
-            inputs = DraftInputs(
-                target_hidden_states=target_hidden_states,
-                draft_embeddings=self.embed_tokens(noise_ids.flatten(1)),
-                anchor_positions=layout.anchor_positions,
-                block_keep_mask=layout.block_keep_mask,
-                mode="features",
-                context_valid_mask=context_valid_mask,
-                prediction_mask=layout.prediction_mask,
-                collect_indexer_teacher=self.indexer_recipe is not None,
-                packed_plan=packed_plan,
-                context_position_ids=None
-                if packed_plan is None
-                else packed_plan.context_position_ids[None],
-                document_ids=None
-                if packed_plan is None
-                else torch.repeat_interleave(
-                    torch.arange(reference_batch_size, device=input_ids.device),
-                    packed_plan.lengths,
-                )[None],
-                anchor_document_ids=None
-                if packed_plan is None
-                else packed_plan.block_sample_ids[None],
-            )
-            prediction = model(
-                inputs, shared_ops=SharedOps(self.embed_tokens, self.lm_head)
-            )
-            index_aux = prediction.indexer_aux
+        inputs = DraftInputs(
+            target_hidden_states=target_hidden_states,
+            draft_embeddings=None,
+            input_ids=input_ids,
+            mask_token_id=self.mask_token_id,
+            anchor_positions=layout.anchor_positions,
+            block_keep_mask=layout.block_keep_mask,
+            mode="features",
+            context_valid_mask=context_valid_mask,
+            prediction_mask=layout.prediction_mask,
+            collect_indexer_teacher=self.indexer_recipe is not None,
+            packed_plan=packed_plan,
+            context_position_ids=None
+            if packed_plan is None
+            else packed_plan.context_position_ids[None],
+            document_ids=None
+            if packed_plan is None
+            else torch.repeat_interleave(
+                torch.arange(reference_batch_size, device=input_ids.device),
+                packed_plan.lengths,
+            )[None],
+            anchor_document_ids=None
+            if packed_plan is None
+            else packed_plan.block_sample_ids[None],
+        )
+        features = model.forward_features(
+            inputs, shared_ops=SharedOps(self.embed_tokens, self.lm_head)
+        )
+        index_aux = features.indexer_aux
         if self.indexer_recipe is not None and self.indexer_recipe["stage"] == "warmup":
             if index_aux is None:
                 raise ValueError("Warmup must return indexer auxiliary terms")
@@ -373,10 +358,10 @@ class TrainingStep(nn.Module):
         if packed_plan is not None:
             from legospec.training.execution.supervision import align_objective_blocks
 
-            block_hidden = prediction.backbone_hidden_states.reshape(
+            block_hidden = features.draft_hidden_states.reshape(
                 batch_size,
                 num_anchors,
-                model.ttt_length if hidden_feedback else model.block_size,
+                model.ttt_length if autoregressive else model.block_size,
                 -1,
             )
             (block_hidden, anchors, keep, labels, previous, mask, indices, owners) = (
@@ -402,11 +387,11 @@ class TrainingStep(nn.Module):
                 prediction_mask=mask,
                 label_indices=indices,
             )
-            prediction.backbone_hidden_states = block_hidden.flatten(1, 2)
+            features.draft_hidden_states = block_hidden.flatten(1, 2)
             packed_owners = owners
             num_anchors = anchors.size(1)
         chunk_size = effective_chunk_blocks or num_anchors
-        zero = prediction.draft_hidden_states.float().sum() * 0.0
+        zero = features.draft_hidden_states.float().sum() * 0.0
         names = list(self.loss_branches.objectives)
         numerators = {name: zero for name in names}
         denominators = {name: zero.detach().clone() for name in names}
@@ -421,10 +406,10 @@ class TrainingStep(nn.Module):
         block_den = zero.detach().clone()
         for start in range(0, num_anchors, chunk_size):
             end = min(start + chunk_size, num_anchors)
-            block_hidden = prediction.backbone_hidden_states.reshape(
+            block_hidden = features.draft_hidden_states.reshape(
                 batch_size,
                 num_anchors,
-                model.ttt_length if hidden_feedback else model.block_size,
+                model.ttt_length if autoregressive else model.block_size,
                 -1,
             )[:, start:end]
             labels = layout.labels[:, start:end]
@@ -464,7 +449,7 @@ class TrainingStep(nn.Module):
                         target_last_hidden_states.size(0), device=source_indices.device
                     )[:, None, None] * target_last_hidden_states.size(1)
                 projection_mask = row_mask.bool()
-                if self.selector_enabled or acceptance_metrics:
+                if self.lattice_enabled or acceptance_metrics:
                     # Preserve predecessor candidates and recurrent diagnostics.
                     projection_mask = (
                         projection_mask.flip([-1]).long().cumsum(-1).flip([-1]) > 0
@@ -484,26 +469,21 @@ class TrainingStep(nn.Module):
                 projection_rows,
             ):
                 def run_chunk(hidden):
-                    if hidden_feedback:
-                        output = model.score_hidden_feedback(
-                            hidden,
-                            SharedOps(self.embed_tokens, self.lm_head),
-                            projection_rows=projection_rows,
-                        )
-                    else:
-                        chunk_inputs = replace(
-                            inputs,
-                            anchor_positions=anchors,
-                            block_keep_mask=keep,
-                            previous_token_ids=previous,
-                            mode="teacher_forcing",
-                            projection_rows=projection_rows,
-                        )
-                        output = model.proposal(
-                            BackboneOutput(hidden.flatten(1, 2)),
-                            SimpleNamespace(inputs=chunk_inputs),
-                            SharedOps(self.embed_tokens, self.lm_head),
-                        )
+                    chunk_inputs = replace(
+                        inputs,
+                        anchor_positions=anchors,
+                        block_keep_mask=keep,
+                        previous_token_ids=previous,
+                        mode="teacher_forcing",
+                        projection_rows=projection_rows,
+                    )
+                    output = model.score(
+                        BackboneOutput(
+                            hidden if autoregressive else hidden.flatten(1, 2)
+                        ),
+                        chunk_inputs,
+                        shared_ops=SharedOps(self.embed_tokens, self.lm_head),
+                    )
                     teacher_logits = None
                     vocab_cache = VocabCache()
                     if self.loss_branches.needs_teacher or acceptance_metrics:
@@ -612,7 +592,7 @@ class TrainingStep(nn.Module):
             expected_num = expected_num + values[-2]
             block_den = block_den + values[-1]
 
-        if self.selector_enabled:
+        if self.lattice_enabled:
             # Order is reference sample count, final denominator, base denominator.
             if window_denominators is None:
                 reference = zero.new_tensor(reference_batch_size)

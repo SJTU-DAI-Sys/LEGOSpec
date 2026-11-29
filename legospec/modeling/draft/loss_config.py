@@ -10,19 +10,7 @@ TOKEN_OBJECTIVES = frozenset(
 DPAL_OBJECTIVES = frozenset(("dpal_renyi",))
 BLOCK_OBJECTIVES = DPAL_OBJECTIVES | {"dpace", "e2e_tv"}
 OBJECTIVES = TOKEN_OBJECTIVES | BLOCK_OBJECTIVES | {"weighted_sum"}
-SELECTOR_TYPES = frozenset(("selector", "residual_selector", "topk_selector"))
-
-
-def selector_mode(proposal):
-    """The historical `selector` name remains a full-vocabulary alias."""
-    kind = proposal.get("type")
-    default = "candidate_only" if kind == "topk_selector" else "full_vocab_residual"
-    mode = proposal.get("selector_mode", default)
-    if mode not in ("candidate_only", "full_vocab_residual"):
-        raise ValueError("Unknown Selector support mode")
-    if kind in ("residual_selector", "topk_selector") and mode != default:
-        raise ValueError("Selector name and support mode disagree")
-    return mode
+LATTICE_PROPOSAL_TYPES = frozenset(("selector", "residual_corrector"))
 
 
 def resolve_gamma(recipe):
@@ -122,16 +110,16 @@ def normalize_training_recipe(recipe):
             "proposal.loss_decay_gamma was removed; migrate to objective.loss_decay_gamma"
         )
     objective = result["objective"]
-    if proposal.get("type") not in SELECTOR_TYPES:
+    if proposal.get("type") not in LATTICE_PROPOSAL_TYPES:
         result["objective"] = normalize_objective(objective)
         return result
-    proposal["selector_mode"] = selector_mode(proposal)
-    if objective.get("type") != "selector_losses":
+    branch_type = "corrector_losses" if proposal["type"] == "residual_corrector" else "selector_losses"
+    if objective.get("type") != branch_type:
         raise ValueError(
-            "Selector training requires objective.type=selector_losses with base and final objectives"
+            f"{proposal['type']} training requires objective.type={branch_type} with base and final objectives"
         )
     gamma = resolve_gamma(objective)
-    branches = {"type": "selector_losses", "loss_decay_gamma": gamma}
+    branches = {"type": branch_type, "loss_decay_gamma": gamma}
     for name, default_weight in (("base", 0.1), ("final", 1.0)):
         branch = deepcopy(objective.get(name, {"type": "hard_ce"}))
         if "loss_decay_gamma" in branch:
@@ -143,11 +131,11 @@ def normalize_training_recipe(recipe):
         branch.pop("loss_decay_gamma")
         branches[name] = {**branch, "weight": weight}
     if not any(branches[name]["weight"] for name in ("base", "final")):
-        raise ValueError("At least one Selector branch weight must be positive")
+        raise ValueError("At least one proposal branch weight must be positive")
     if (
-        proposal["selector_mode"] == "candidate_only"
+        proposal["type"] == "selector"
         and branches["final"]["type"] != "hard_ce"
     ):
-        raise ValueError("TopKSelector currently trains final candidate CE only")
+        raise ValueError("Selector currently trains final candidate CE only")
     result["objective"] = branches
     return result

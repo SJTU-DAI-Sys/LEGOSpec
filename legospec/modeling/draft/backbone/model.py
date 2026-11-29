@@ -108,7 +108,7 @@ class Layer(nn.Module):
         use_flex=False,
     ):
         if self.input_fusion == "concat_hidden":
-            return self.forward_stepwise(
+            return self.forward_autoregressive(
                 draft_hidden_states,
                 context_hidden_states,
                 inputs,
@@ -188,11 +188,11 @@ class Layer(nn.Module):
         hidden = residual + draft_hidden_states
         return hidden, state, teacher
 
-    def forward_stepwise(
+    def forward_autoregressive(
         self, hidden, embeds, positions, key, value, mask, use_flex=False
     ):
         fused = torch.cat((self.input_norm(embeds), self.hidden_norm(hidden)), -1)
-        mixed, key, value = self.attention.forward_stepwise(
+        mixed, key, value = self.attention.forward_autoregressive(
             fused, self.rotary_emb(hidden, positions), key, value, mask, use_flex
         )
         output = hidden + mixed
@@ -204,8 +204,8 @@ class Backbone(nn.Module):
         nn.Module.__init__(self)
         recipes = config.composable_config["backbone"]["layers"]
         self.block_size = config.block_size
-        self.stepwise = (
-            config.composable_config["backbone"].get("schedule") == "stepwise"
+        self.backbone_schedule = config.composable_config["backbone"].get(
+            "schedule", "parallel"
         )
         self.layers = nn.ModuleList(
             [Layer(config, index, recipe) for index, recipe in enumerate(recipes)]

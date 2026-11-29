@@ -2,7 +2,7 @@
 
 from pathlib import Path
 import pytest
-from scripts.config.training_launcher import (
+from scripts.train.training_launcher import (
     load_yaml_config,
     arguments_to_cli,
     launcher_environment,
@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 @pytest.mark.parametrize(
-    "path", sorted((ROOT / "scripts/config").glob("*.yaml")), ids=lambda p: p.stem
+    "path", sorted((ROOT / "scripts/train").glob("*.yaml")), ids=lambda p: p.stem
 )
 def test_launcher_checkpoint_policy_and_arguments(path):
     launcher, arguments, snapshot = load_yaml_config(

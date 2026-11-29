@@ -62,6 +62,10 @@ print(tokenizer.decode(
 
 `spec_generate` returns the prompt followed by generated tokens. Set a positive temperature for stochastic sampling. The verifier applies probabilistic acceptance and residual sampling. `draft.get_last_decode_stats()` returns the most recent decode statistics.
 
+## Draft generation methods
+
+The loaded draft is a `LegoSpecModel`. The generation loop calls its `prefill(input_ids, target_hidden_states, anchor_token_id, shared_ops=...)`, `propose(state, temperature, top_p, generator, shared_ops=...)`, and `commit(state, target_hidden_states, accepted_tokens, next_anchor_token_id, shared_ops=...)` methods. `prefill` returns a request-local `GenerationState`; it is passed explicitly to later calls rather than stored on the model. `propose` returns draft IDs (excluding the anchor) and the actual sampling distributions. `commit` receives target features for the anchor and accepted prefix; the next anchor has not yet passed through the target. Parallel and autoregressive backbone schedules are handled inside the model.
+
 ## Work with features directly
 
 Import `DraftInputs`, `SharedOps`, and `DraftState` from `legospec.modeling.draft`.
@@ -70,13 +74,59 @@ Import `DraftInputs`, `SharedOps`, and `DraftState` from `legospec.modeling.draf
 - `draft_embeddings`: target token embeddings for the anchor and draft slots, shaped `[N, A*Q, D]`.
 - `anchor_positions` and `block_keep_mask`: absolute anchor positions and validity, shaped `[N, A]`.
 - `mode="features"`: return draft features without a vocabulary projection.
-- `mode="teacher_forcing"`: score supervised slots; selector recipes also need predecessor IDs.
+- `mode="teacher_forcing"`: score supervised slots; selector and residual-corrector recipes also need predecessor IDs.
 - `mode="sample"`: propose tokens using the shared output head and required anchor IDs.
 
 Here, N is batch size, S is history length, T is the number of selected target layers, A is the number of anchors, and Q is block size. A block contains an anchor plus Q−1 prediction slots. Context positions are absolute; cached calls supply newly confirmed history.
 
-The hidden-feedback recipe uses `forward_hidden_feedback` and `extend_hidden_feedback` rather than the block-input interface.
+Both backbone schedules use the same split computation interface:
+`features = model.forward_features(inputs, shared_ops=shared)` followed by
+`output = model.score(features, inputs, shared_ops=shared)`.
+Training can supply `DraftInputs.input_ids` with `draft_embeddings=None`;
+the model constructs its schedule-specific inputs. Parallel inputs may instead
+provide precomputed draft embeddings. Training owns supervision layouts, chunking,
+teacher distributions and objectives; it does not call proposal modules directly.
+
+Autoregressive features retain raw feedback hidden states; `score` applies their
+final norm. Parallel features already include the backbone final norm and anchor
+slots. The model owns this distinction so feedback computation and parameter names
+remain unchanged.
+
+During HF inference, parallel proposals call `prepare` once per block and
+`score_step` for each sampled predecessor. Vocabulary base logits and transition
+candidate lattices are reused. Recurrent proposal state is local to that block.
+Sampling preserves the request RNG, temperature, top-p, and actual conditional
+probabilities returned to the verifier.
+
+`GenerationState.confirmed_length` excludes the next anchor.
+`materialized_length` records confirmed history already written to the draft
+cache; it excludes temporary autoregressive proposal entries.
+Autoregressive `commit` rebuilds confirmed state immediately. Parallel `commit`
+stores `pending_target_hidden_states` and `pending_position_ids`, consumed once
+by the next `propose`. This is logical confirmation with deferred cache
+materialization, not a second backbone pass.
+
 
 ## Configure a model
 
 See the [recipe guide](../../../configs/README.md) and [model structure](../DESIGN.md). Context, Backbone, and Proposal form the forward path; Objective supplies training losses separately.
+
+### Backbone schedule
+
+`backbone.schedule` is `parallel` (the default) or `autoregressive`. EAGLE3 uses an autoregressive backbone: each draft step consumes the previous draft hidden state and token embedding. DFlash and DFlux use a parallel backbone that computes the block in one pass. The loaded model exposes the resolved value as `model.backbone_schedule`. This setting describes backbone execution, independently of proposal sampling: DFlux can sample tokens sequentially with its residual corrector while keeping a parallel backbone.
+
+### Selector and residual corrector
+
+Use proposal.type=selector for candidate-only selection (the DFlash2 recipe).
+Its final distribution is normalized over top-K candidates, and its training
+objective is selector_losses with base and final branches.
+
+Use proposal.type=residual_corrector for DFlux. It adds candidate transition
+corrections to the full-vocabulary base logits; tokens outside top-K retain their
+base logits. Its training objective is corrector_losses with base and final
+branches. Both types accept rank, top_k and stop_gradient. Their distribution
+support is fixed by type, with no selector_mode setting.
+
+Checkpoint keys use proposal.candidate_selector.* for selection and
+proposal.residual_corrector.* for correction. The two proposals share transition
+math and block preparation, but have separate scoring and sampling implementations.

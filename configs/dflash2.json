@@ -80,10 +80,9 @@
       ]
     },
     "proposal": {
-      "type": "topk_selector",
+      "type": "selector",
       "rank": 256,
       "top_k": 16,
-      "selector_mode": "candidate_only",
       "stop_gradient": false
     },
     "objective": {

@@ -17,12 +17,11 @@ from legospec.training.data.batch import prepare_layout
 from legospec.modeling.draft.objective.base import position_weights
 from legospec.training.execution.step import TrainingStep
 from legospec.modeling.draft import LegoSpecConfig, LegoSpecModel, SharedOps
-from legospec.modeling.draft.backbone.stepwise import (
-    HiddenFeedbackState,
+from legospec.modeling.draft.backbone.autoregressive import (
+    AutoregressiveState,
     training_mask,
 )
 from legospec.inference.generate import (
-    HiddenFeedbackDecoder,
     TargetFeatures,
     generate,
     probabilities,
@@ -51,9 +50,11 @@ def config(objective=None, backend="sdpa", block_size=4):
         },
         "backbone": {
             "type": "layer_stack",
-            "schedule": "stepwise",
+            "schedule": "autoregressive",
             "input_fusion": "concat_hidden",
-            "layers": [{'attention': {'family': 'dense', 'variant': 'gqa', 'access': 'full'}}],
+            "layers": [
+                {"attention": {"family": "dense", "variant": "gqa", "access": "full"}}
+            ],
         },
         "attention_configs": {"gqa": {}},
     }
@@ -190,7 +191,7 @@ def test_invalid_combinations(change):
     if change == "operator":
         recipe["backbone"]["layers"][0]["local_operator"] = {"type": "grouped_conv"}
     if change == "selector":
-        recipe["objective"] = {"type": "selector_losses"}
+        recipe["objective"] = {"type": "corrector_losses"}
     with pytest.raises(ValueError):
         c.validate_recipe()
 
@@ -203,7 +204,7 @@ def test_ttt_matches_deepspec_every_hidden_kv_and_logit():
     anchors = torch.arange(1, 9)[None]
     seen = []
     handle = model.backbone.layer.register_forward_hook(lambda m, a, o: seen.append(o))
-    selected = model.forward_hidden_feedback(
+    selected = model.forward_autoregressive(
         data["target_hidden_states"],
         data["input_ids"],
         data["context_valid_mask"],
@@ -228,13 +229,17 @@ def test_ttt_matches_deepspec_every_hidden_kv_and_logit():
         )
         hidden = out.hidden_states
         torch.testing.assert_close(seen[step][0], hidden, rtol=2e-5, atol=2e-6)
-        torch.testing.assert_close(seen[step][1], cache.layers[0].keys, rtol=2e-5, atol=2e-6)
-        torch.testing.assert_close(seen[step][2], cache.layers[0].values, rtol=2e-5, atol=2e-6)
+        torch.testing.assert_close(
+            seen[step][1], cache.layers[0].keys, rtol=2e-5, atol=2e-6
+        )
+        torch.testing.assert_close(
+            seen[step][2], cache.layers[0].values, rtol=2e-5, atol=2e-6
+        )
         torch.testing.assert_close(
             selected[:, :, step], hidden[:, :-1], rtol=2e-5, atol=2e-6
         )
         torch.testing.assert_close(
-            model.score_hidden_feedback(selected[:, :, step], shared).draft_logits,
+            model.logits_from_hidden(selected[:, :, step], shared).draft_logits,
             out.draft_logits[:, :-1],
             rtol=2e-5,
             atol=2e-6,
@@ -400,14 +405,14 @@ def test_supervision_and_teacher_offsets_and_single_decay():
         supervision_mode="all",
         minimum_anchor=1,
     )
-    selected = model.forward_hidden_feedback(
+    selected = model.forward_autoregressive(
         data["target_hidden_states"],
         data["input_ids"],
         data["context_valid_mask"],
         layout.anchor_positions,
         shared,
     )
-    logits = model.score_hidden_feedback(selected, shared).draft_logits
+    logits = model.logits_from_hidden(selected, shared).draft_logits
     index = layout.anchor_positions[..., None] + torch.arange(3)
     teacher = (
         data["target_last_hidden_states"]
@@ -441,7 +446,7 @@ def test_checkpoint_and_cross_step_gradient():
     handle = model.backbone.layer.register_forward_hook(
         lambda m, a, o: states.append(o[0])
     )
-    selected = model.forward_hidden_feedback(
+    selected = model.forward_autoregressive(
         data["target_hidden_states"],
         data["input_ids"],
         data["context_valid_mask"],
@@ -517,28 +522,31 @@ def test_cache_rebuild_uses_true_target_features(accepted):
     shared = SharedOps(target.get_input_embeddings(), target.get_output_embeddings())
     try:
         _, features = capture.forward(prompt, cache)
-        adapter = HiddenFeedbackDecoder(model, target)
-        adapter.prefill(prompt, features, 5)
-        assert adapter.state.length == 4
-        tokens, _ = adapter.propose(0.0, 1.0, torch.Generator().manual_seed(2))
+        state = model.prefill(prompt, features, 5, shared_ops=shared)
+        assert state.backbone_state.length == 4
+        tokens, _ = model.propose(
+            state, 0.0, 1.0, torch.Generator().manual_seed(2), shared_ops=shared
+        )
         _, verified = capture.forward(torch.tensor([[5] + tokens]), cache)
-        adapter.update(verified, tokens[:accepted], 6)
-        assert adapter.state.length == 4 + accepted + 1
+        model.commit(state, verified, tokens[:accepted], 6, shared_ops=shared)
+        assert state.backbone_state.length == 4 + accepted + 1
         # Full prefix rebuild is an independent oracle for crop + extension.
         committed = prompt[0].tolist() + [5] + tokens[:accepted]
         full_cache = DynamicCache()
         _, full_features = capture.forward(torch.tensor([committed]), full_cache)
         shifted = torch.tensor([committed[1:] + [6]])
-        full = HiddenFeedbackState()
-        model.extend_hidden_feedback(
+        full = AutoregressiveState()
+        model.extend_autoregressive(
             full_features, shifted, full, shared, target_features=True
         )
-        torch.testing.assert_close(adapter.state.key, full.key, rtol=1e-5, atol=1e-6)
         torch.testing.assert_close(
-            adapter.state.value, full.value, rtol=1e-5, atol=1e-6
+            state.backbone_state.key, full.key, rtol=1e-5, atol=1e-6
         )
         torch.testing.assert_close(
-            adapter.state.hidden, full.hidden, rtol=1e-5, atol=1e-6
+            state.backbone_state.value, full.value, rtol=1e-5, atol=1e-6
+        )
+        torch.testing.assert_close(
+            state.backbone_state.hidden, full.hidden, rtol=1e-5, atol=1e-6
         )
     finally:
         capture.close()
@@ -601,7 +609,6 @@ def test_runtime_verifier_matches_frozen_protocol():
 
 
 def test_eos_and_budget_inside_an_accepted_block(monkeypatch):
-    import legospec.inference.generate as runtime
 
     c = config()
     model, target = LegoSpecModel(c).eval(), target_model(c)
@@ -620,29 +627,34 @@ def test_eos_and_budget_inside_an_accepted_block(monkeypatch):
         prompt, do_sample=False, max_new_tokens=4, eos_token_id=None, pad_token_id=0
     )[0, -4:].tolist()
 
-    class OracleAdapter(HiddenFeedbackDecoder):
-        def prefill(self, ids, hidden, anchor):
-            super().prefill(ids, hidden, anchor)
-            self.prefix = ids[0].tolist() + [anchor]
+    original_prefill, original_commit = model.prefill, model.commit
+    prefix = []
 
-        def propose(self, temperature, top_p, generator):
-            self.cache_len_before = self.state.length
-            prefix = list(self.prefix)
-            tokens, rows = [], []
-            for step in range(self.draft.ttt_length):
-                out = target(torch.tensor([prefix]), use_cache=False)
-                q = probabilities(out.logits[0, -1], 0.0, 1.0)
-                token = int(q.argmax())
-                tokens.append(token)
-                rows.append(q)
-                prefix.append(token)
-            return tokens, rows
+    def oracle_prefill(ids, hidden, anchor, *, shared_ops):
+        nonlocal prefix
+        prefix = ids[0].tolist() + [anchor]
+        return original_prefill(ids, hidden, anchor, shared_ops=shared_ops)
 
-        def update(self, hidden, tokens, anchor):
-            super().update(hidden, tokens, anchor)
-            self.prefix.extend(list(tokens) + [anchor])
+    def oracle_propose(state, temperature, top_p, generator, *, shared_ops):
+        state.proposal_cache_start = state.backbone_state.length
+        proposed_prefix = list(prefix)
+        tokens, rows = [], []
+        for step in range(model.ttt_length):
+            out = target(torch.tensor([proposed_prefix]), use_cache=False)
+            q = probabilities(out.logits[0, -1], 0.0, 1.0)
+            token = int(q.argmax())
+            tokens.append(token)
+            rows.append(q)
+            proposed_prefix.append(token)
+        return tokens, rows
 
-    monkeypatch.setattr(runtime, "HiddenFeedbackDecoder", OracleAdapter)
+    def oracle_commit(state, hidden, tokens, anchor, *, shared_ops):
+        original_commit(state, hidden, tokens, anchor, shared_ops=shared_ops)
+        prefix.extend(list(tokens) + [anchor])
+
+    monkeypatch.setattr(model, "prefill", oracle_prefill)
+    monkeypatch.setattr(model, "propose", oracle_propose)
+    monkeypatch.setattr(model, "commit", oracle_commit)
     result = generate(target, model, prompt, "budget", 0.0, set(), 2)
     assert result["generated_ids"] == oracle[:2]
     assert result["cycles"][0]["accepted_draft_tokens"] == 3
@@ -672,14 +684,14 @@ def test_export_reload_and_cold_inference():
         assert loaded.config.composable_config == model.config.composable_config
         for key, value in model.state_dict().items():
             torch.testing.assert_close(value, loaded.state_dict()[key])
-        a = model.forward_hidden_feedback(
+        a = model.forward_autoregressive(
             data["target_hidden_states"],
             data["input_ids"],
             data["context_valid_mask"],
             torch.tensor([[2], [2]]),
             shared,
         )
-        b = loaded.forward_hidden_feedback(
+        b = loaded.forward_autoregressive(
             data["target_hidden_states"],
             data["input_ids"],
             data["context_valid_mask"],
@@ -760,7 +772,9 @@ def test_two_rank_ddp_matches_full_batch():
     import torch.multiprocessing as mp
 
     (ROOT / "tmp_exp/artifacts/eagle3").mkdir(parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=ROOT / "tmp_exp/artifacts/eagle3") as directory:
+    with tempfile.TemporaryDirectory(
+        dir=ROOT / "tmp_exp/artifacts/eagle3"
+    ) as directory:
         mp.spawn(
             _ddp_worker,
             args=(str(Path(directory).resolve() / "gloo-init"),),

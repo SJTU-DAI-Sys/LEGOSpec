@@ -75,7 +75,7 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
     data = parser.add_argument_group("dataset")
     data.add_argument(
         "--train-data-path",
-        help="Online token-only JSONL. Mutually exclusive with --train-hidden-states-path.",
+        help="Online conversation JSONL. Mutually exclusive with --train-hidden-states-path.",
     )
     data.add_argument(
         "--train-data-columns",
@@ -95,6 +95,12 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
         help="Opt in to a full shard SHA256 readback before offline training (default: off).",
     )
     data.add_argument("--chat-template", default="qwen")
+    data.add_argument(
+        "--multimodal",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Read image paths and placeholder-aligned SGLang inputs for online training.",
+    )
     data.add_argument(
         "--hidden-cache-validation", choices=("per-read", "audited"), default="per-read"
     )
@@ -217,6 +223,13 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
             "scheduled final and forced partial-window tail logs."
         ),
     )
+    output.add_argument("--val-data-path", help="Held-out online conversation JSONL.")
+    output.add_argument(
+        "--val-interval",
+        type=int,
+        default=1000,
+        help="Validate every N optimizer updates, also at epoch boundaries.",
+    )
     output.add_argument(
         "--save-interval",
         type=int,
@@ -225,7 +238,7 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
     )
     output.add_argument(
         "--save-strategy",
-        choices=("interval",),
+        choices=("interval", "midpoint"),
         default="interval",
         help="Save intermediate checkpoints and final weights.",
     )
@@ -295,6 +308,7 @@ def validate_common_args(parser: argparse.ArgumentParser, args) -> None:
         "dist_timeout",
         "log_interval",
         "save_interval",
+        "val_interval",
         "sglang_ep_size",
     )
     for name in positive_integer_args:
@@ -314,6 +328,16 @@ def validate_common_args(parser: argparse.ArgumentParser, args) -> None:
     if bool(args.train_data_path) == bool(args.train_hidden_states_path):
         parser.error(
             "exactly one of --train-data-path and --train-hidden-states-path is required"
+        )
+    if args.val_data_path and (args.disaggregate or args.train_hidden_states_path):
+        parser.error("--val-data-path currently requires collocated online training")
+    if args.multimodal and (
+        args.train_hidden_states_path
+        or args.is_preformatted
+        or args.target_model_backend != "sglang"
+    ):
+        parser.error(
+            "--multimodal requires online conversation JSONL and SGLang; offline training reads the existing cache format"
         )
     if args.train_hidden_states_path:
         if int(args.tp_size) != 1:
@@ -452,7 +476,9 @@ def parse_args(mode=None, argv=None):
         "--gdn-backend", choices=["auto", "fla", "reference"], default="auto"
     )
     parser.add_argument("--init-from")
-    parser.add_argument("--save-every-epoch", action="store_true")
+    parser.add_argument(
+        "--save-every-epoch", action=argparse.BooleanOptionalAction, default=False
+    )
     parser.add_argument(
         "--override-attention-backend", choices=["eager", "sdpa", "flex_attention"]
     )

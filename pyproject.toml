@@ -11,31 +11,13 @@ requires-python = ">=3.11,<3.12"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [
-    "accelerate",
-    "causal-conv1d==1.7.0",
     "datasets",
-    "flash-linear-attention[conv1d]==0.5.2",
     "huggingface-hub",
-    "loguru",
-    "ninja",
-    "numpy",
-    "openai-harmony",
     "packaging",
-    "psutil",
-    "pydantic",
-    "PyYAML>=6.0",
-    "qwen-vl-utils==0.0.11",
-    "rich",
     "safetensors",
-    "sglang==0.5.21",
     "torch==2.13.0",
-    "torchaudio==2.11.0",
-    "torchvision==0.28.0",
     "transformers==5.12.1",
     "tqdm",
-    "typing-extensions",
-    "wandb",
-    "yunchang",
 ]
 
 [project.urls]
@@ -43,10 +25,33 @@ Repository = "https://github.com/alexwhz-sjtu/LEGOSpec"
 Issues = "https://github.com/alexwhz-sjtu/LEGOSpec/issues"
 
 [project.optional-dependencies]
+sglang = [
+    "sglang==0.5.21+dflux.1",
+    "sglang-kernel==0.4.7",
+    "torchaudio==2.11.0",
+    "torchvision==0.28.0",
+]
+train = [
+    "legospec[sglang]",
+    "accelerate",
+    "causal-conv1d==1.7.0",
+    "flash-linear-attention[conv1d]==0.5.2",
+    "loguru",
+    "ninja",
+    "numpy",
+    "openai-harmony",
+    "psutil",
+    "pydantic",
+    "PyYAML>=6.0",
+    "qwen-vl-utils==0.0.11",
+    "rich",
+    "typing-extensions",
+    "wandb",
+    "yunchang",
+]
 # FLA gated-delta backward on Hopper with the PyTorch 2.13 Triton pin.
 hopper = ["tilelang==0.1.12; sys_platform == 'linux'"]
 fa = ["flash-attn"]
-cu130 = ["torch==2.13.0", "torchaudio==2.11.0", "torchvision==0.28.0", "sglang-kernel==0.4.7"]
 
 [dependency-groups]
 test = ["pytest", "ruff"]
@@ -63,6 +68,7 @@ include = ["legospec*"]
 version = {file = "version.txt"}
 
 [tool.uv]
+default-groups = []
 preview = true
 prerelease = "allow"
 
@@ -70,6 +76,9 @@ prerelease = "allow"
 name = "pypi"
 url = "https://pypi.org/simple"
 default = true
+
+[tool.uv.sources]
+sglang = { url = "https://github.com/SJTU-DAI-Sys/LEGOSpec/releases/download/sglang-0.5.21-dflux.1/sglang-0.5.21%2Bdflux.1-py3-none-any.whl" }
 
 [tool.uv.extra-build-dependencies]
 # This CUDA extension must use the exact PyTorch C++ ABI selected by the lock.

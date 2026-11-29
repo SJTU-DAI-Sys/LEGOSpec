@@ -10,6 +10,8 @@ from pathlib import Path
 from types import SimpleNamespace
 import tempfile
 
+from legospec.modeling.draft.loss_config import LATTICE_PROPOSAL_TYPES
+
 import pytest
 import torch
 from torch import nn
@@ -389,10 +391,10 @@ def config(proposal="parallel", reduction="complete_block_mean", base_type="hard
     prop = dict(type=proposal)
     if proposal != "parallel":
         prop["rank"] = 4
-    if "selector" in proposal:
+    if proposal in LATTICE_PROPOSAL_TYPES:
         prop["top_k"] = 3
         obj = dict(
-            type="selector_losses",
+            type="corrector_losses" if proposal == "residual_corrector" else "selector_losses",
             loss_decay_gamma=None,
             base=dict(type=base_type, weight=0.1),
             final={k: v for k, v in obj.items() if k != "loss_decay_gamma"},
@@ -452,7 +454,7 @@ def fixture(proposal="parallel", reduction="complete_block_mean", base_type="har
 
 
 @pytest.mark.parametrize(
-    "proposal", ["parallel", "markov", "rnn", "sequential_rnn", "residual_selector"]
+    "proposal", ["parallel", "markov", "rnn", "sequential_rnn", "residual_corrector"]
 )
 @pytest.mark.parametrize("reduction", ["complete_block_mean", "sequence_anchor_mean"])
 def test_real_wrapper_checkpoint_chunks_metrics_and_teacher_alignment(
@@ -502,7 +504,7 @@ def test_real_wrapper_checkpoint_chunks_metrics_and_teacher_alignment(
 
 
 @pytest.mark.parametrize("reduction", ["complete_block_mean", "sequence_anchor_mean"])
-@pytest.mark.parametrize("proposal", ["parallel", "residual_selector"])
+@pytest.mark.parametrize("proposal", ["parallel", "residual_corrector"])
 def test_uneven_microbatch_window_matches_whole_batch(proposal, reduction):
     model, train, data, layout = fixture(proposal, reduction)
     whole = train(**data, layout=layout)
@@ -510,7 +512,7 @@ def test_uneven_microbatch_window_matches_whole_batch(proposal, reduction):
     den = train.loss_branches.native_denominators(layout)
     window = (
         torch.stack([torch.tensor(3.0), den["final"], den["base"]])
-        if train.selector_enabled
+        if train.lattice_enabled
         else None
     )
     parts = [
@@ -530,7 +532,7 @@ def test_uneven_microbatch_window_matches_whole_batch(proposal, reduction):
 
 
 def test_selector_actual_final_distribution_candidate_policy_and_inactive_teacher():
-    branches = LossBranches(config("residual_selector").composable_config)
+    branches = LossBranches(config("residual_corrector").composable_config)
     base, final, p = (torch.randn(1, 2, 7, 19, requires_grad=True) for _ in range(3))
     mask = torch.ones(1, 2, 7)
     sup = Supervision(torch.zeros_like(mask, dtype=torch.long), mask, p)
@@ -546,13 +548,13 @@ def test_selector_actual_final_distribution_candidate_policy_and_inactive_teache
     assert not torch.isclose(got.loss, evaluate(base, p, mask).loss)
     assert torch.autograd.grad(got.loss, base, allow_unused=True)[0] is None
     with pytest.raises(ValueError, match="candidate CE"):
-        config("topk_selector")
+        config("selector")
     recipe = deepcopy(branches.recipe)
     recipe["objective"]["final"] = dict(type="hard_ce", weight=1.0)
     recipe["objective"]["base"] = dict(type="dpal_renyi", weight=0.0)
     assert not LossBranches(recipe).needs_teacher
-    recipe["proposal"]["type"] = "topk_selector"
-    recipe["proposal"].pop("selector_mode")
+    recipe["proposal"]["type"] = "selector"
+    recipe["objective"]["type"] = "selector_losses"
     recipe["objective"]["base"]["weight"] = 0.1
     topk = LossBranches(recipe)
     pred.candidate_logits = torch.randn(1, 2, 7, 3)
@@ -565,7 +567,7 @@ def test_selector_actual_final_distribution_candidate_policy_and_inactive_teache
 def test_export_and_config_roundtrip_without_training_dependency():
     from transformers import AutoModel
 
-    model, _, _, _ = fixture("residual_selector", "sequence_anchor_mean")
+    model, _, _, _ = fixture("residual_corrector", "sequence_anchor_mean")
     ARTIFACTS.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=ARTIFACTS) as folder:
         export_composable(model, folder)

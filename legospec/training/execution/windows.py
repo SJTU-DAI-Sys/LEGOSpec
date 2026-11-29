@@ -42,7 +42,7 @@ def prepare_optimizer_window(session, first, iterator, count):
         return None
     if (
         recipe.get("proposal", {}).get("type")
-        not in ("selector", "residual_selector", "topk_selector")
+        not in ("selector", "residual_corrector")
         and indexer is None
     ):
         return None
@@ -115,7 +115,7 @@ def prepare_optimizer_window(session, first, iterator, count):
         dist.all_reduce(totals, group=session.process_group)
     invalid = (
         totals[1] <= 0
-        if not branches.is_selector
+        if not branches.has_base_final
         else any(
             (totals[1 if name == "final" else 2] <= 0 for name in branches.objectives)
         )

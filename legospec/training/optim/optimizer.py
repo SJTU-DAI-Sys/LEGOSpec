@@ -30,6 +30,7 @@ def register_optimizer_parameters(model, parameters=None):
         "indexer",
         "selector",
         "candidate_selector",
+        "residual_corrector",
         "markov_head",
         "sequential_head",
         "confidence_head",

@@ -16,8 +16,8 @@ Within `draft/`:
 - `schema.py`: recipe fields, defaults, and supported combinations.
 - `runtime_config.py`: expansion into per-layer execution parameters.
 - `loss_config.py`: loss weights, reductions, and proposal-specific objective settings.
-- `modeling.py`: Context → Backbone → Proposal orchestration and hidden-feedback interfaces.
-- `contracts.py`: inputs, component outputs, and shared embedding/head contracts.
+- `modeling.py`: Context → Backbone → Proposal orchestration, shared `forward_features`/`score` interfaces, request-local `prefill`/`propose`/`commit`, and the convenience generation call into `legospec.inference`.
+- `contracts.py`: inputs, component outputs, shared embedding/head contracts, per-block `PreparedProposal` work, and `GenerationState` with confirmed/materialized lengths and pending confirmed features.
 - `export.py`: optional standalone Transformers source-bundle export.
 - `__init__.py`: model, configuration, input/output, and state exports.
 
@@ -34,7 +34,9 @@ Within `draft/backbone/`:
 - `model.py`: layer traversal, indexer integration, and state publication; each Layer combines normalization, attention, residual connections, optional convolution, and MLP.
 - `convolution.py`: grouped dynamic convolution and initialization.
 - `state.py`: dense/latent/indexer caches, DraftState, and rollback.
-- `stepwise.py`: shared hidden-feedback scheduling, masks, and state extension.
+- `autoregressive.py`: shared autoregressive scheduling, masks, and state extension.
+
+The backbone schedule is `parallel` or `autoregressive`, exposed on the loaded model as `backbone_schedule`. It describes backbone execution, independently of sequential proposal sampling.
 
 Layers own independent attention modules. Linear-attention position additions precede input normalization and the residual path. Confirmed-history state is published after successful execution of all layers.
 
@@ -64,10 +66,17 @@ Within `draft/proposal/`:
 - `parallel.py`: independent vocabulary projections and shared output handling.
 - `markov.py`: low-rank predecessor biases and Markov/RNN proposals.
 - `sequential.py`: sequential hidden-replacement proposals.
-- `selector.py`: candidate scoring, candidate-only selection, and full-vocabulary residual proposals.
+- `transition.py`: shared low-rank transition scorer and block-local lattice preparation.
+- `selector.py`: candidate-only selection (SelectorProposal, candidate_selector parameters).
+- `corrector.py`: full-vocabulary residual correction (ResidualCorrectorProposal, residual_corrector parameters).
 - `sampling.py`: probability processing, sampling, and request seeds.
 
-Proposal produces distributions and tokens. Objective computes losses, while inference performs acceptance/rejection.
+Proposal produces distributions and tokens. Parallel HF inference prepares invariant
+block work once, then conditions each position on the actual sampled predecessor.
+Selector candidates/lattices and base vocabulary projections are reused;
+recurrent head state belongs to the prepared block. Sampling owns the request RNG,
+temperature/top-p and actual conditional probabilities. Objective computes losses,
+while inference performs acceptance/rejection.
 
 ## Objective
 
@@ -78,7 +87,7 @@ Within `draft/objective/`:
 - `token.py`: token CE, KL, TV, L1, NLA, and candidate CE.
 - `block.py`: cross-position objectives, including DPACE and E2E-TV.
 - `dpal.py`: D-PAL Rényi computation and gradients.
-- `composition.py`: named loss branches, selector losses, and weighted objectives.
+- `composition.py`: named loss branches, selector/corrector base-final losses, and weighted objectives.
 - `vocab.py`: teacher distributions, indexed projections, and temporary reuse.
 - `kernels.py`: shared vocabulary-loss kernels and compilation.
 
@@ -95,9 +104,26 @@ Within `target/`:
 - `adapters/base.py`: default model structure and feature semantics.
 - `adapters/gemma.py`: Gemma scaling, softcap, configuration, and final-norm reconstruction.
 - `adapters/qwen35.py`: Qwen3.5/3.6 native capture differences.
-- `sglang_backend/capture.py`: packed prefill, request boundaries, feature capture, and KV-pool lifetime.
+- `sglang_backend/capture.py`: packed prefill, request boundaries, feature capture, native multimodal embedding-cache initialization, and KV-pool lifetime.
 - `sglang_backend/parallel.py`: collocated/disaggregated process-group integration.
 
 Raw decoder outputs and post-final-norm teacher features are separate outputs. Adapters own model semantics; backends own execution and resources. Online training and offline collection share the target interface.
 
 `target/custom_backend/` contains architecture-specific model implementations; the unified HF/SGLang constructors do not currently select them. OPD implementations are deferred under repository-level `development/`.
+
+## Inference boundary
+
+`legospec/inference/hf.py` owns HF inference loading and raw layer capture. `inference/generate.py` owns target execution, probabilistic verification, stopping, and request state lifetimes. Draft scheduling and confirmed-state updates are methods on `LegoSpecModel`, with the cursor passed explicitly. CLI entrypoints and throughput evaluation live under `scripts/eval/`: `generate.py` for single-prompt generation, `benchmark.py` for paired AR/speculative throughput, and `datasets.py` for local/built-in request loading. These consumers reuse the draft model and do not implement a second backbone or proposal. The initial HF entrypoint supports Qwen3 text targets.
+
+## Shared execution contract
+
+Training calls `LegoSpecModel.forward_features` and `score` for both backbone
+schedules. The model owns masked block construction, rollout dispatch, proposal
+input layouts and output normalization. Training retains supervision, packing,
+chunking and objective calculation. Autoregressive raw feedback hidden remains
+distinct from normalized vocabulary-scoring hidden.
+
+Draft commit is logical confirmation. Autoregressive commit materializes confirmed
+target features immediately after discarding speculative state. Parallel commit
+queues confirmed features; the next proposal consumes them once in its backbone
+pass. `confirmed_length` and `materialized_length` expose this distinction.

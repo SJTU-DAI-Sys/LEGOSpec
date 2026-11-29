@@ -176,7 +176,7 @@ class SequentialHead(nn.Module):
 """DLite sequential replacement head; no unnecessary unary vocabulary projection."""
 
 
-from legospec.modeling.draft.contracts import ProposalOutput
+from legospec.modeling.draft.contracts import PreparedProposal, ProposalOutput
 from legospec.modeling.draft.proposal.parallel import ParallelProposal
 
 
@@ -224,3 +224,20 @@ class SequentialRNNProposal(ParallelProposal):
             ),
             draft_state=features.draft_state,
         )
+
+    def prepare(self, features, context, shared_ops):
+        hidden = self.prediction_hidden(features, context)
+        return PreparedProposal(
+            hidden,
+            recurrent_state=hidden.new_zeros(
+                *hidden.shape[:-2], self.sequential_head.sequential_rank
+            ),
+        )
+
+    def score_step(self, prepared, position, previous_token_ids):
+        latent, prepared.recurrent_state = self.sequential_head._compute_step_latent(
+            prev_token_ids=previous_token_ids,
+            hidden_states=prepared.hidden_states[..., position, :],
+            state=prepared.recurrent_state,
+        )
+        return self.sequential_head.project_logits(latent), None

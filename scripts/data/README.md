@@ -1,6 +1,13 @@
 # Preparing training data
 
-Prepare conversations for online training, or capture target features for offline training:
+Install the training environment from the repository root:
+
+```bash
+uv sync --extra train
+source .venv/bin/activate
+```
+
+Run all commands below from the repository root. Prepare conversations for online training, or capture target features for offline training:
 
 ```text
 arbitrary dataset
@@ -65,6 +72,16 @@ the only component that knows the source dataset's original fields.
 
 ## 2. Generate assistant responses
 
+Start a target-only SGLang server in a separate terminal:
+
+```bash
+python -m sglang.launch_server \
+  --model-path /path/to/Qwen3-4B \
+  --host 127.0.0.1 --port 30000
+```
+
+Then send the prepared prompts to that server:
+
 ```bash
 python scripts/data/regenerate_train_data.py \
   --model /path/to/Qwen3-4B \
@@ -108,4 +125,8 @@ Inspect all capture options with:
 python -m scripts.data.capture_hidden_states --help
 ```
 
-For response regeneration, start a compatible SGLang server before running step 2 and pass its address through `--server-address`. Choose generation temperature and token limits for your dataset. Existing answer conversations can be used directly for training without repeating regeneration.
+Choose generation temperature and token limits for your dataset. Existing answer conversations can be used directly for training without repeating regeneration.
+
+Continue with the [training and launcher guide](../train/README.md).
+For inference benchmark datasets and prompt conversion, see the
+[evaluation guide](../eval/README.md).

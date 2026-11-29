@@ -181,7 +181,7 @@ def test_wandb_binds_train_and_detail_axes_to_explicit_optimizer_step(monkeypatc
         "detail/composable/micro_step": 400,
     }
     assert calls == [
-        ({**payload, "train/optimizer_step": 50}, {"step": 50, "commit": True})
+        ({**payload, "train/optimizer_step": 50}, {"step": 50, "commit": False})
     ]
     for prefix in ("train/*", "detail/*"):
         assert ((prefix,), {"step_metric": "train/optimizer_step"}) in definitions

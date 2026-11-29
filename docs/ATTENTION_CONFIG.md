@@ -62,4 +62,4 @@ Internal Q/KV depthwise convolutions are part of the linear mixer. An optional l
 
 `attention_backend` selects eager, SDPA, or FlexAttention execution for supported recipes. Backend settings belong to the training launcher rather than the architecture's family/access fields. GDN/KDA use the configured recurrent backend and its kernel dispatch.
 
-See [runtime installation](SGLANG_RUNTIME.md), [recipes](../configs/README.md), and [model structure](../legospec/modeling/DESIGN.md).
+See [environment installation](../README.md#install), [recipes](../configs/README.md), and [model structure](../legospec/modeling/DESIGN.md).

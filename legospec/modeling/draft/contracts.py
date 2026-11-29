@@ -5,6 +5,7 @@ from typing import Optional
 
 import torch
 
+from .backbone.autoregressive import AutoregressiveState
 from .backbone.state import DraftState
 
 
@@ -12,12 +13,15 @@ from .backbone.state import DraftState
 class DraftInputs:
     """Raw selected target features [N,S,T*D] or [N,S,T,D], embeddings [N,A*Q,D].
 
+    Training may supply input_ids instead of draft_embeddings. The model builds
+    schedule-specific inputs; mask_token_id overrides the model mask for training.
+
     anchor_positions and context_position_ids are absolute; persistent state
     accepts only newly confirmed context. previous_token_ids has shape [N,A,B].
     """
 
     target_hidden_states: torch.Tensor
-    draft_embeddings: torch.Tensor
+    draft_embeddings: torch.Tensor | None
     anchor_positions: torch.Tensor
     block_keep_mask: torch.Tensor
     context_position_ids: Optional[torch.Tensor] = None
@@ -35,6 +39,8 @@ class DraftInputs:
     # Execution metadata only: does not change the module recipe/weights.
     packed_plan: Optional[object] = None
     projection_rows: Optional[object] = None
+    input_ids: torch.Tensor | None = None
+    mask_token_id: int | None = None
 
 
 @dataclass(frozen=True)
@@ -64,6 +70,13 @@ class ContextOutput:
 
 @dataclass
 class BackboneOutput:
+    """Backbone features before proposal scoring.
+
+    Autoregressive rollout retains raw feedback hidden [N,A,B-1,D]; parallel
+    output has final norm applied and includes anchor slots [N,A*B,D]. The model
+    owns these layouts and score applies the schedule's output normalization.
+    """
+
     draft_hidden_states: torch.Tensor
     draft_state: Optional[DraftState] = None
     indexer_aux: Optional[IndexerAux] = None
@@ -87,3 +100,33 @@ class ProposalOutput:
 class SharedOps:
     embed_tokens: torch.nn.Module
     lm_head: torch.nn.Module
+
+
+@dataclass
+class PreparedProposal:
+    """Per-block inference work; never shared between requests or blocks."""
+
+    hidden_states: torch.Tensor
+    base_logits: torch.Tensor | None = None
+    candidate_ids: torch.Tensor | None = None
+    candidate_deltas: torch.Tensor | None = None
+    recurrent_state: torch.Tensor | None = None
+
+
+@dataclass
+class GenerationState:
+    """Logical confirmation and physical draft-cache progress for one request.
+
+    confirmed_length excludes the next anchor. materialized_length counts only
+    confirmed history already injected into the draft cache, excluding temporary
+    autoregressive proposals. Parallel commit queues confirmed features; propose
+    consumes them once. Autoregressive commit materializes them immediately.
+    """
+
+    backbone_state: DraftState | AutoregressiveState
+    confirmed_length: int
+    anchor_token_id: int
+    materialized_length: int = 0
+    pending_target_hidden_states: torch.Tensor | None = None
+    pending_position_ids: torch.Tensor | None = None
+    proposal_cache_start: int = 0

@@ -51,7 +51,7 @@ class SGLangTrainingTargetModel(TrainingTargetModel):
 
     @torch.no_grad()
     def generate_training_data(
-        self, input_ids, attention_mask, loss_mask, return_logits=True
+        self, input_ids, attention_mask, loss_mask, return_logits=True, *, vision=None
     ):
         if input_ids.ndim != 2 or attention_mask.shape != input_ids.shape:
             raise ValueError(
@@ -68,6 +68,9 @@ class SGLangTrainingTargetModel(TrainingTargetModel):
             records.append(
                 dict(source_index=index, input_ids=torch.tensor(ids[:length]))
             )
+        if vision is not None:
+            for record, media in zip(records, vision, strict=True):
+                record["vision"] = media
         captured = self.engine.generate_capture_data(records)
         self.engine.last_token_logits = getattr(captured, "last_token_logits", None)
 
@@ -110,4 +113,3 @@ class SGLangTrainingTargetModel(TrainingTargetModel):
                 mask_token_id,
             )
         return self._components
-

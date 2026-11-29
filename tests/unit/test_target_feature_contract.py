@@ -183,7 +183,7 @@ class TargetFeatureTests(unittest.TestCase):
             target_model_backend="hf",
         )
         draft = SimpleNamespace(
-            uses_hidden_feedback=False,
+            backbone_schedule="parallel",
             method_config_key="composable_config",
             config=SimpleNamespace(composable_config={}),
         )

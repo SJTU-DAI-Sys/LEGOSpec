@@ -58,5 +58,6 @@ tests/**/files.json
 
 # Local experiments, debugging, profiling, snapshots and generated test output
 /tmp_exp/
+/wandb/
 /AGENTS.md
 /.cursor/

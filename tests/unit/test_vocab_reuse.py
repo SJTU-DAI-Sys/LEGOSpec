@@ -1,6 +1,8 @@
 from copy import deepcopy
 from unittest.mock import patch
 
+from legospec.modeling.draft.loss_config import LATTICE_PROPOSAL_TYPES
+
 import pytest
 import torch
 import torch.nn.functional as F
@@ -152,10 +154,10 @@ def wrapper(kind, proposal="parallel"):
     prop = dict(type=proposal)
     if proposal != "parallel":
         prop["rank"] = 4
-    if "selector" in proposal:
+    if proposal in LATTICE_PROPOSAL_TYPES:
         prop["top_k"] = 3
         objective = dict(
-            type="selector_losses",
+            type="corrector_losses" if proposal == "residual_corrector" else "selector_losses",
             loss_decay_gamma=objective["loss_decay_gamma"],
             base=dict(type="hard_ce", weight=0.1),
             final={
@@ -198,7 +200,7 @@ def wrapper(kind, proposal="parallel"):
 
 
 @pytest.mark.parametrize("kind", OBJECTIVES + ("weighted_sum",))
-@pytest.mark.parametrize("proposal", ("parallel", "markov", "residual_selector"))
+@pytest.mark.parametrize("proposal", ("parallel", "markov", "residual_corrector"))
 def test_all_loss_wrappers_keep_projection_alignment_and_checkpoint_gradients(
     kind, proposal
 ):
@@ -244,7 +246,7 @@ def test_all_loss_wrappers_keep_projection_alignment_and_checkpoint_gradients(
 
 
 def test_topk_selector_keeps_separate_candidate_and_full_vocab_normalizers():
-    train = wrapper("hard_ce", "topk_selector")
+    train = wrapper("hard_ce", "selector")
     ids = torch.randint(31, (2, 24))
     mask = torch.ones_like(ids, dtype=torch.float32)
     data = dict(

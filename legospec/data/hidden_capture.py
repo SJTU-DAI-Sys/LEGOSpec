@@ -333,11 +333,14 @@ def run_generation(args, metrics):
 
     from legospec.args import SGLangBackendArgs
     from legospec.data import build_training_dataset
+    from legospec.data.dataset import load_training_json
+    from legospec.data.multimodal import load_image_processor
     from legospec.distributed import destroy_distributed, get_dp_group, init_distributed
     from legospec.modeling.config_utils import load_text_model_config
     from legospec.modeling.target import get_training_target_model
     from legospec.modeling.target.adapters.base import get_model_adapter
 
+    multimodal = getattr(args, "multimodal", False)
     text_config = load_text_model_config(
         args.target_model_path,
         cache_dir=args.model_download_dir,
@@ -376,6 +379,9 @@ def run_generation(args, metrics):
             "format": "tar-raw-v1",
             "world_size": world,
         }
+        if multimodal:
+            header["multimodal"] = True
+            header["chat_template"] = args.chat_template
         if args.separate_final or args.recompute_gemma4_final_norm:
             header["context_feature_contract"] = contract
         if args.recompute_gemma4_final_norm:
@@ -391,7 +397,20 @@ def run_generation(args, metrics):
             else:
                 atomic_write_json(header_path, header)
         dist.barrier()
-        tokenizer = AutoTokenizer.from_pretrained(args.target_model_path)
+        processor = (
+            load_image_processor(
+                args.target_model_path,
+                trust_remote_code=args.trust_remote_code,
+                cache_dir=args.model_download_dir,
+            )
+            if multimodal
+            else None
+        )
+        tokenizer = (
+            processor.tokenizer
+            if multimodal
+            else AutoTokenizer.from_pretrained(args.target_model_path)
+        )
         if tokenizer.pad_token_id is None:
             tokenizer.pad_token_id = tokenizer.eos_token_id
         kwargs = (
@@ -400,6 +419,8 @@ def run_generation(args, metrics):
             else {}
         )
         if args.target_model_backend == "sglang":
+            if multimodal:
+                kwargs["multimodal"] = True
             kwargs["context_length"] = (
                 kwargs.get("context_length") or args.max_length + 1
             )
@@ -419,7 +440,15 @@ def run_generation(args, metrics):
             trust_remote_code=args.trust_remote_code,
             **kwargs,
         )
-        raw = load_dataset("json", data_files=args.data_path)["train"]
+        raw = (
+            load_training_json(
+                args.data_path,
+                multimodal=True,
+                cache_dir=str(Path(args.cache_dir) / "raw_dataset"),
+            )
+            if multimodal
+            else load_dataset("json", data_files=args.data_path)["train"]
+        )
         if args.num_samples is not None:
             raw = raw.select(range(min(len(raw), args.num_samples)))
         key = hashlib.sha256(
@@ -431,6 +460,7 @@ def run_generation(args, metrics):
                     "model": args.target_model_path,
                     "preformatted": args.is_preformatted,
                     "num_samples": args.num_samples,
+                    **({"multimodal": True} if multimodal else {}),
                 },
                 sort_keys=True,
             ).encode()
@@ -448,6 +478,8 @@ def run_generation(args, metrics):
                 cache_key=key,
                 is_preformatted=args.is_preformatted,
                 capture_errors=True,
+                multimodal=multimodal,
+                processor=processor,
             )
 
         processed = build() if dist.get_rank() == 0 else None
@@ -527,6 +559,11 @@ def run_generation(args, metrics):
                 for key in ("input_ids", "attention_mask", "loss_mask")
             }
             record["source_index"] = index
+            if multimodal:
+                record["vision"] = {
+                    "image_paths": row["vision"]["image_paths"],
+                    "prompt_ids": row["vision"]["prompt_ids"].tolist(),
+                }
             length = record["input_ids"].numel()
             if (
                 args.max_batch_tokens

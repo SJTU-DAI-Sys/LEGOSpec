@@ -254,7 +254,7 @@ def training_metadata(session):
         "anchor_seed": session.args.seed,
         "complete_blocks": getattr(session.args, "complete_blocks", False),
     }
-    if session.draft.uses_hidden_feedback:
+    if session.draft.backbone_schedule == "autoregressive":
         metadata.update(
             supervision_mode=getattr(session.args, "supervision_mode", "sampled"),
             ttt_length=session.draft.ttt_length,

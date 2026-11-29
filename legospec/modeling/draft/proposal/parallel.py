@@ -1,7 +1,8 @@
 import torch
 from torch import nn
 
-from legospec.modeling.draft.contracts import ProposalOutput
+from legospec.modeling.draft.contracts import PreparedProposal, ProposalOutput
+from legospec.modeling.draft.proposal.sampling import draw, probabilities
 
 
 class ParallelProposal(nn.Module):
@@ -50,7 +51,7 @@ class ParallelProposal(nn.Module):
             output.draft_probabilities = draft_probabilities
         return output
 
-    def score_hidden(self, hidden_states, shared_ops, *, projection_rows=None):
+    def logits_from_hidden(self, hidden_states, shared_ops, *, projection_rows=None):
         logits = (
             shared_ops.lm_head(hidden_states)
             if projection_rows is None
@@ -59,3 +60,32 @@ class ParallelProposal(nn.Module):
             )
         )
         return ProposalOutput(hidden_states, draft_logits=logits)
+
+    def prepare(self, features, context, shared_ops):
+        """Prepare invariant block work once, before sampling any predecessor."""
+        hidden = self.prediction_hidden(features, context)
+        return PreparedProposal(hidden, shared_ops.lm_head(hidden))
+
+    def score_step(self, prepared, position, previous_token_ids):
+        """Return full-vocabulary logits, or candidate logits and their support."""
+        return prepared.base_logits[..., position, :], None
+
+    def sample_prepared(
+        self, prepared, anchor_token_ids, temperature, top_p, generator
+    ):
+        """Sample one HF request using its actual conditionals and request RNG."""
+        previous = anchor_token_ids
+        tokens, rows = [], []
+        for position in range(prepared.hidden_states.size(-2)):
+            logits, support = self.score_step(prepared, position, previous)
+            logits = logits[0, 0]
+            if support is None:
+                q = probabilities(logits, temperature, top_p)
+            else:
+                q = torch.zeros(self.config.vocab_size, device=logits.device)
+                q.scatter_(0, support[0, 0], probabilities(logits, temperature, top_p))
+            token = int(q.argmax()) if temperature == 0 else draw(q, generator)
+            tokens.append(token)
+            rows.append(q)
+            previous = torch.full_like(previous, token)
+        return tokens, rows

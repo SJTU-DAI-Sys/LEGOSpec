@@ -361,6 +361,27 @@ class MarkovProposal(ParallelProposal):
             draft_state=features.draft_state,
         )
 
+    def prepare(self, features, context, shared_ops):
+        prepared = super().prepare(features, context, shared_ops)
+        if isinstance(self.markov_head, RNNMarkovHead):
+            prepared.recurrent_state = prepared.hidden_states.new_zeros(
+                *prepared.hidden_states.shape[:-2], self.markov_head.markov_rank
+            )
+        return prepared
+
+    def score_step(self, prepared, position, previous_token_ids):
+        hidden = prepared.hidden_states[..., position, :]
+        head = self.markov_head
+        if isinstance(head, RNNMarkovHead):
+            prepared.recurrent_state, bias = head._rnn_step(
+                prepared.recurrent_state,
+                head.get_prev_embeddings(previous_token_ids),
+                hidden,
+            )
+        else:
+            bias = head.compute_step_bias(previous_token_ids, hidden)
+        return prepared.base_logits[..., position, :] + bias, None
+
 
 class RNNProposal(MarkovProposal):
     head_class = RNNMarkovHead

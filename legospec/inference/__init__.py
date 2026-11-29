@@ -1,1 +1,1 @@
-"""Shared speculative decoding and verification."""
+"""HF loading, speculative decode, and probabilistic verification."""

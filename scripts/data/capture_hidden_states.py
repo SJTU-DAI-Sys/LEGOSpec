@@ -48,6 +48,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     data.add_argument("--chat-template", default="qwen")
     data.add_argument("--is-preformatted", action="store_true")
+    data.add_argument(
+        "--multimodal",
+        action="store_true",
+        help="Capture from ordered image paths and full conversation JSONL.",
+    )
     data.add_argument("--max-length", type=int, default=4096)
     data.add_argument("--num-samples", type=int)
     data.add_argument("--build-dataset-num-proc", type=int, default=8)
@@ -142,6 +147,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         parser.error(
             "Packed capture requires SGLang; select --target-model-backend sglang or disable packed capture with --no-packed-requests and --max-batch-tokens 0"
         )
+    if args.multimodal and (
+        args.is_preformatted
+        or args.target_model_backend != "sglang"
+        or not (args.packed_requests or args.max_batch_tokens)
+    ):
+        parser.error("--multimodal requires structured JSONL and packed SGLang capture")
     if args.max_batch_tokens < 0:
         parser.error("token budget must be nonnegative")
     if args.tar_shard_bytes < 0:

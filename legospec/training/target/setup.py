@@ -27,6 +27,8 @@ def build_target_model(args, draft_models):
     backend_kwargs = {}
     if args.target_model_backend == "sglang":
         backend_kwargs = SGLangBackendArgs.from_args(args).to_kwargs()
+        if getattr(args, "multimodal", False):
+            backend_kwargs["multimodal"] = True
         backend_kwargs["dist_timeout"] = int(args.dist_timeout) * 60
         backend_kwargs["context_length"] = (
             backend_kwargs.get("context_length") or args.max_length + 1
@@ -122,7 +124,10 @@ def resolve_tokenizer_and_components(
         if method_config:
             configured_mask_ids.append(method_config.get("mask_token_id"))
     needs_mask = any(
-        (not getattr(draft, "uses_hidden_feedback", False) for draft in draft_models)
+        (
+            getattr(draft, "backbone_schedule", "parallel") != "autoregressive"
+            for draft in draft_models
+        )
     )
     if needs_mask:
         (mask_token_id, mask_source) = _select_mask_token_id(
@@ -153,7 +158,7 @@ def resolve_tokenizer_and_components(
                 f"Draft vocab_row MASK mode requires an existing target embedding row, but mask_token_id={mask_token_id} and target vocab size={components.embed_tokens.num_embeddings}. Pass --mask-token-id with an unused in-vocabulary row."
             )
     for draft in draft_models:
-        if getattr(draft, "uses_hidden_feedback", False):
+        if getattr(draft, "backbone_schedule", "parallel") == "autoregressive":
             continue
         draft.mask_token_id = mask_token_id
         draft.mask_embedding_mode = "vocab_row"

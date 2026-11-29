@@ -70,7 +70,7 @@ class LegoSpecConfig(Qwen3Config):
         if self.composable_config["context"].get("target_layer_ids") is None:
             count = (
                 5
-                if self.composable_config["backbone"].get("schedule") == "stepwise"
+                if self.composable_config["backbone"].get("schedule") == "autoregressive"
                 else self.num_hidden_layers
             )
             if self.num_target_layers < 4:

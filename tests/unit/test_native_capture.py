@@ -1,9 +1,11 @@
 """Exercise the native packed engine and its online/offline entrypoints."""
 
+import asyncio
 import importlib.util
+from array import array
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 import torch
@@ -26,6 +28,9 @@ def native_module():
 
         def init_next_round_input(self):
             self.fill_ids = self.origin_input_ids
+
+        def extend_image_inputs(self, vision):
+            self.multimodal_inputs = vision
 
     class Batch(SimpleNamespace):
         def prepare_for_extend(self):
@@ -66,7 +71,8 @@ def native_module():
                 -1,
             )
             self.model.logits_processor(
-                None, torch.nn.functional.pad(values + 100, (0, 0, 0, self.teacher_padding))
+                None,
+                torch.nn.functional.pad(values + 100, (0, 0, 0, self.teacher_padding)),
             )
             return SimpleNamespace(
                 logits_output=SimpleNamespace(
@@ -196,6 +202,71 @@ def test_native_engine_removes_prefill_graph_teacher_padding(native_module, padd
     expected = torch.tensor([101, 103]).float()[:, None].expand(-1, 4)
     torch.testing.assert_close(output.final_hidden_state, expected)
     assert output.packed_last.shape[0] == output.token_offsets[-1]
+
+
+def test_native_multimodal_prefill_preserves_canonical_token_offsets(
+    native_module, tmp_path
+):
+    from PIL import Image
+
+    image_path = tmp_path / "image.jpg"
+    Image.new("RGB", (4, 3), color=(10, 20, 30)).save(image_path)
+    engine = make_engine(native_module)
+    model_config = engine.runner.model_config
+    model_config.requires_mm_token_modalities = False
+    processed = SimpleNamespace(input_ids=[1, 7, 7, 2])
+    mrope = torch.arange(4).repeat(3, 1)
+    vision = SimpleNamespace(mrope_positions=mrope, release_features=Mock())
+    engine.mm_processor = SimpleNamespace(
+        process_mm_data_async=AsyncMock(return_value=processed)
+    )
+    pack_vision = Mock(return_value=vision)
+    engine.runner.model.pad_input_ids = Mock(return_value=array("q", [1, 27, 27, 2]))
+    shim = {
+        "sglang.srt.managers.io_struct": SimpleNamespace(
+            GenerateReqInput=SimpleNamespace
+        ),
+        "sglang.srt.managers.mm_utils": SimpleNamespace(
+            duplicate_pad_mm_input_ids=lambda ids, payload, pad: pad(ids, payload)
+        ),
+        "sglang.srt.managers.schedule_batch": SimpleNamespace(
+            MultimodalInputs=SimpleNamespace(from_processor_output=pack_vision)
+        ),
+    }
+    records = [
+        dict(source_index=0, input_ids=torch.tensor([3, 4])),
+        dict(
+            source_index=1,
+            input_ids=torch.tensor(processed.input_ids),
+            vision={"image_paths": [str(image_path)], "prompt_ids": [1, 7, 2]},
+        ),
+    ]
+    with asyncio.Runner() as loop, patch.dict("sys.modules", shim):
+        engine.mm_loop = loop
+        output = engine.generate_capture_data(records)
+        assert output.token_offsets == [0, 2, 6]
+        torch.testing.assert_close(
+            output.final_hidden_state[:, 0],
+            torch.tensor([103, 107, 101, 128, 155, 157.0]),
+        )
+        engine.mm_processor.process_mm_data_async.assert_awaited_once()
+        request = engine.mm_processor.process_mm_data_async.await_args.kwargs
+        assert len(request["image_data"]) == 1
+        decoded_image = request["image_data"][0]
+        assert isinstance(decoded_image, Image.Image)
+        assert decoded_image.size == (4, 3)
+        assert decoded_image.mode == "RGB"
+        assert decoded_image.getpixel((0, 0)) == (10, 20, 30)
+        assert request["input_text"] == [1, 7, 2]
+        pack_vision.assert_called_once_with(
+            processed, requires_mm_token_modalities=False
+        )
+        vision.release_features.assert_called_once()
+        assert records[1]["input_ids"].tolist() == [1, 7, 7, 2]
+
+        records[1]["input_ids"] = torch.tensor([1, 8, 8, 2])
+        with pytest.raises(ValueError, match="disagrees with supervision"):
+            engine.generate_capture_data(records)
 
 
 def test_native_engine_releases_pools_on_forward_failure(native_module):
@@ -333,44 +404,112 @@ def test_default_training_backend_keywords_match_pinned_sglang():
     SGLangBackendArgs.add_args(parser)
     options = SGLangBackendArgs.from_args(parser.parse_args([])).to_kwargs()
     inspect.signature(server.ServerArgs).bind_partial(model_path="fixture", **options)
+
+
 def test_training_target_passes_timeout_minutes_as_seconds(monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import Mock
     from legospec.training.target import setup
-    args=SimpleNamespace(target_model_path='model',trust_remote_code=False,
-        target_model_backend='sglang',dist_timeout=65,max_length=8192,batch_size=2)
-    monkeypatch.setattr(setup,'load_text_model_config',lambda *a,**k:SimpleNamespace())
-    monkeypatch.setattr(setup.SGLangBackendArgs,'from_args',lambda a:SimpleNamespace(to_kwargs=lambda:dict(max_running_requests=None,max_total_tokens=None)))
-    constructor=Mock();monkeypatch.setattr(setup,'get_training_target_model',constructor)
-    setup.build_target_model(args,[])
-    assert constructor.call_args.kwargs['dist_timeout']==3900
+
+    args = SimpleNamespace(
+        target_model_path="model",
+        trust_remote_code=False,
+        target_model_backend="sglang",
+        dist_timeout=65,
+        max_length=8192,
+        batch_size=2,
+    )
+    monkeypatch.setattr(
+        setup, "load_text_model_config", lambda *a, **k: SimpleNamespace()
+    )
+    monkeypatch.setattr(
+        setup.SGLangBackendArgs,
+        "from_args",
+        lambda a: SimpleNamespace(
+            to_kwargs=lambda: dict(max_running_requests=None, max_total_tokens=None)
+        ),
+    )
+    constructor = Mock()
+    monkeypatch.setattr(setup, "get_training_target_model", constructor)
+    setup.build_target_model(args, [])
+    assert constructor.call_args.kwargs["dist_timeout"] == 3900
 
 
 def test_native_tp_groups_inherit_server_timeout(monkeypatch):
     from datetime import timedelta
     from types import SimpleNamespace
-    from unittest.mock import Mock,patch
+    from unittest.mock import Mock, patch
     from legospec.modeling.target.sglang_backend import parallel
     import legospec.distributed as distributed
-    timeouts=[]
-    state=SimpleNamespace(_WORLD=None,_MODEL_PARALLEL_GROUP_TIMEOUT=None)
+
+    timeouts = []
+    state = SimpleNamespace(_WORLD=None, _MODEL_PARALLEL_GROUP_TIMEOUT=None)
+
     def coordinator(**kwargs):
         timeouts.append(state._MODEL_PARALLEL_GROUP_TIMEOUT)
         return SimpleNamespace()
-    state.GroupCoordinator=coordinator
-    context=SimpleNamespace(override_permanently=Mock())
-    shim={
-        'sglang.srt.distributed':SimpleNamespace(parallel_state=state),
-        'sglang.srt.layers.dp_attention':SimpleNamespace(initialize_dp_attention=Mock()),
-        'sglang.srt.runtime_context':SimpleNamespace(get_parallel=lambda:context),
+
+    state.GroupCoordinator = coordinator
+    context = SimpleNamespace(override_permanently=Mock())
+    shim = {
+        "sglang.srt.distributed": SimpleNamespace(parallel_state=state),
+        "sglang.srt.layers.dp_attention": SimpleNamespace(
+            initialize_dp_attention=Mock()
+        ),
+        "sglang.srt.runtime_context": SimpleNamespace(get_parallel=lambda: context),
     }
-    monkeypatch.setattr(parallel.dist,'is_initialized',lambda:True)
-    monkeypatch.setattr(parallel.dist,'get_world_size',lambda group=None:2 if group else 16)
-    monkeypatch.setattr(parallel.dist,'get_rank',lambda:0)
-    monkeypatch.setattr(parallel.dist,'get_backend',lambda:'nccl')
-    monkeypatch.setattr(parallel.dist,'get_process_group_ranks',lambda group:[0,1])
-    monkeypatch.setattr(distributed,'get_tp_group',lambda:'tp')
-    monkeypatch.setattr(distributed,'get_disaggregated_topology',lambda:None)
-    with patch.dict('sys.modules',shim):
-        parallel.initialize_target_parallel(server_args=SimpleNamespace(tp_size=2,dist_timeout=3900),local_rank=0)
-    assert timeouts==[timedelta(seconds=3900)]*2
+    monkeypatch.setattr(parallel.dist, "is_initialized", lambda: True)
+    monkeypatch.setattr(
+        parallel.dist, "get_world_size", lambda group=None: 2 if group else 16
+    )
+    monkeypatch.setattr(parallel.dist, "get_rank", lambda: 0)
+    monkeypatch.setattr(parallel.dist, "get_backend", lambda: "nccl")
+    monkeypatch.setattr(parallel.dist, "get_process_group_ranks", lambda group: [0, 1])
+    monkeypatch.setattr(distributed, "get_tp_group", lambda: "tp")
+    monkeypatch.setattr(distributed, "get_disaggregated_topology", lambda: None)
+    with patch.dict("sys.modules", shim):
+        parallel.initialize_target_parallel(
+            server_args=SimpleNamespace(tp_size=2, dist_timeout=3900), local_rank=0
+        )
+    assert timeouts == [timedelta(seconds=3900)] * 2
+
+
+def test_multimodal_initialization_owns_native_embedding_cache(native_module):
+    cache_init = Mock()
+    config = SimpleNamespace(
+        vocab_size=32, is_multimodal=True, hf_config=SimpleNamespace()
+    )
+    shim = {
+        "sglang.srt.environ": SimpleNamespace(
+            envs=SimpleNamespace(
+                SGLANG_VLM_CACHE_SIZE_MB=SimpleNamespace(get=lambda: 7)
+            )
+        ),
+        "sglang.srt.managers.mm_schedule": SimpleNamespace(
+            init_mm_embedding_cache=cache_init
+        ),
+        "sglang.srt.managers.multimodal_processor": SimpleNamespace(
+            import_processors=Mock(), get_mm_processor=Mock(return_value=object())
+        ),
+        "sglang.srt.managers.tokenizer_manager": SimpleNamespace(
+            get_processor_wrapper=lambda: object()
+        ),
+    }
+    with (
+        patch.dict("sys.modules", shim),
+        patch.object(
+            native_module.ModelConfig, "from_server_args", return_value=config
+        ),
+    ):
+        engine = native_module.NativeCapture(
+            "vlm",
+            capture_layer_ids=[1],
+            hidden_size=4,
+            adapter=GemmaTargetAdapter(),
+            multimodal=True,
+            attention_backend="triton",
+        )
+    cache_init.assert_called_once_with(7 * 1024 * 1024)
+    assert engine.mm_processor is not None
+    assert not engine.runner.model.training
+    engine.mm_loop.close()

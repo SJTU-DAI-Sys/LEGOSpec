@@ -267,7 +267,7 @@ class WandbTracker(Tracker):
                 init_kwargs["resume"] = "allow"
             wandb.init(**init_kwargs)
             wandb.define_metric("train/optimizer_step")
-            for prefix in ("train/*", "detail/*"):
+            for prefix in ("train/*", "detail/*", "val/*"):
                 wandb.define_metric(prefix, step_metric="train/optimizer_step")
             self.is_initialized = True
 
@@ -276,7 +276,8 @@ class WandbTracker(Tracker):
             payload = dict(log_dict)
             if step is not None:
                 payload["train/optimizer_step"] = int(step)
-            wandb.log(payload, step=step, commit=True)
+            # Training and validation may contribute to the same optimizer step.
+            wandb.log(payload, step=step, commit=step is None)
 
     def close(self):
         if self.is_coordinator and self.is_initialized and wandb.run:
@@ -469,11 +470,11 @@ class TrainingMetricAccumulator:
         self.ratio_metrics: dict[str, RatioTerms] = {}
         self.sum_metrics: dict[str, torch.Tensor] = {}
 
-    def update(self, output: ObjectiveOutput) -> None:
+    def update(self, output: ObjectiveOutput, *, weight: float = 1.0) -> None:
         ratios = {"objective/loss": output.loss_terms, **output.ratio_metrics}
         for name, terms in ratios.items():
-            numerator = terms.numerator.detach()
-            denominator = terms.denominator.detach()
+            numerator = terms.numerator.detach() * weight
+            denominator = terms.denominator.detach() * weight
             previous = self.ratio_metrics.get(name)
             self.ratio_metrics[name] = (
                 RatioTerms(numerator.clone(), denominator.clone())
@@ -484,7 +485,7 @@ class TrainingMetricAccumulator:
                 )
             )
         for name, value in output.sum_metrics.items():
-            value = value.detach()
+            value = value.detach() * weight
             previous = self.sum_metrics.get(name)
             self.sum_metrics[name] = (
                 value.clone() if previous is None else previous + value

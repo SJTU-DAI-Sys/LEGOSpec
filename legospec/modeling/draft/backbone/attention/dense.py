@@ -148,7 +148,7 @@ class GQAAttention(AttentionForward, GQAProjection):
         )
         return query_states, key_states, value_states
 
-    def forward_stepwise(
+    def forward_autoregressive(
         self, fused, position_embeddings, key, value, mask, use_flex=False
     ):
         batch, length, _ = fused.shape

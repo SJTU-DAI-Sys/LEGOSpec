@@ -80,14 +80,13 @@
       ]
     },
     "proposal": {
-      "type": "residual_selector",
+      "type": "residual_corrector",
       "rank": 256,
       "top_k": 16,
-      "selector_mode": "full_vocab_residual",
       "stop_gradient": false
     },
     "objective": {
-      "type": "selector_losses",
+      "type": "corrector_losses",
       "loss_decay_gamma": null,
       "base": {
         "type": "soft_ce",

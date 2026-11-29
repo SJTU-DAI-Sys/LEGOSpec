@@ -9,7 +9,7 @@ import torch
 
 from legospec.training.logger.metrics import distribution_acceptance_probability
 from legospec.modeling.draft.objective.vocab import VocabCache
-from legospec.modeling.draft.proposal.selector import SelectorProposal
+from legospec.modeling.draft.proposal.corrector import ResidualCorrectorProposal
 
 
 class AcceptanceMetricMemoryTest(unittest.TestCase):
@@ -20,7 +20,7 @@ class AcceptanceMetricMemoryTest(unittest.TestCase):
     def test_token_only_selector_matches_dense_greedy_including_ties_and_negative_deltas(
         self,
     ):
-        proposal = SelectorProposal(
+        proposal = ResidualCorrectorProposal(
             SimpleNamespace(
                 hidden_size=8,
                 vocab_size=31,
@@ -29,7 +29,6 @@ class AcceptanceMetricMemoryTest(unittest.TestCase):
                     "proposal": {
                         "rank": 4,
                         "top_k": 3,
-                        "selector_mode": "full_vocab_residual",
                     }
                 },
             )
@@ -125,13 +124,12 @@ class AcceptanceMetricMemoryTest(unittest.TestCase):
                 type="layer_stack", layers=[{'attention': {'family': 'dense', 'variant': 'gqa', 'access': 'full'}}]
             ),
             proposal=dict(
-                type="residual_selector",
+                type="residual_corrector",
                 rank=4,
                 top_k=3,
-                selector_mode="full_vocab_residual",
             ),
             objective=dict(
-                type="selector_losses",
+                type="corrector_losses",
                 loss_decay_gamma=None,
                 base=dict(type="soft_ce", weight=0.2),
                 final=dict(

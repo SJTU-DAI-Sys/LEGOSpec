@@ -2,13 +2,14 @@
 
 Training assembles models and data, schedules batches, obtains target features, computes gradients, updates parameters, logs results, and restores saved state.
 
-The entrypoint is `scripts/composable/train.py`; `config.py` parses arguments, and `runtime/runner.py` coordinates the run using `runtime/setup.py`.
+The entrypoint is `scripts/train/train.py`; `config.py` parses arguments, and `runtime/runner.py` coordinates the run using `runtime/setup.py`.
 
 ## Runtime
 
 - `runtime/setup.py`: draft/target/shared components, FSDP, optimizer, and TrainingStep construction.
 - `runtime/runner.py`: epochs, logical batches, microbatches, accumulation, updates, and saving.
 - `runtime/state.py`: phases, cursors, and session state.
+- `runtime/validation.py`: held-out forwards on resident models, fixed anchors, deduplicated distributed metrics, and restoration of training modes/RNG.
 - `runtime/checkpoint.py`: weights and full training-state save/restore.
 
 Full restoration includes optimizer, scheduler, FP32 master parameters, per-rank RNG, cursor, and pending plans. Weights-only exports support inference or initialization of a new run.
@@ -37,7 +38,11 @@ Capture and model-specific normalization belong to `modeling/target`; communicat
 - `execution/supervision.py`: alignment of supervision rows, blocks, and vocabulary projections.
 - `execution/windows.py`: optimizer-window denominators and temporary batch lifetime.
 
-Execution manages packed/chunked computation and normalization. Objective mathematics remain in `modeling/draft/objective`.
+Execution manages packed/chunked computation and loss normalization. Both backbone
+schedules call `model.forward_features` followed by chunked `model.score`;
+execution does not call proposal modules directly. Schedule-specific supervision
+constraints and query lengths remain part of training layout preparation.
+Objective mathematics remain in `modeling/draft/objective`.
 
 ## Optimization
 
@@ -51,7 +56,7 @@ Execution manages packed/chunked computation and normalization. Objective mathem
 - `logger/metrics.py`: accuracy and acceptance-related additive statistics.
 - `logger/logging.py`: accumulation/reduction, log payloads, memory statistics, and tracker integration.
 
-Logging consumes results without advancing the training cursor.
+Logging consumes results without advancing the training cursor. Training and validation can contribute to the same optimizer-step log. Teacher-forced validation diagnostics are separate from native inference acceptance.
 
 ## H2D prefetch
 

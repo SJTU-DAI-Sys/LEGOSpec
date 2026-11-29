@@ -489,7 +489,7 @@ def anchor_layout(session, data, *, microbatch_start=None, microbatch_end=None):
                 session.tp_draft_rank, session.tp_draft_rank + 1
             )
         return layout.batch_slice(microbatch_start, microbatch_end)
-    hidden_feedback = session.draft.uses_hidden_feedback
+    autoregressive = session.draft.backbone_schedule == "autoregressive"
     supervision_mode = getattr(session.args, "supervision_mode", "sampled")
 
     if session.topology is None:
@@ -519,6 +519,6 @@ def anchor_layout(session, data, *, microbatch_start=None, microbatch_end=None):
         num_anchors=session.args.num_anchors,
         seed=session.args.seed,
         epoch=epoch,
-        supervision_mode=supervision_mode if hidden_feedback else "sampled",
-        minimum_anchor=1 if hidden_feedback else 0,
+        supervision_mode=supervision_mode if autoregressive else "sampled",
+        minimum_anchor=1 if autoregressive else 0,
     )

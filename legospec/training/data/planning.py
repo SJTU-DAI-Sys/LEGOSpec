@@ -15,6 +15,7 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader, Dataset, DistributedSampler
 
+from legospec.modeling.draft.loss_config import LATTICE_PROPOSAL_TYPES
 from legospec.training.data.batch import (
     layout_from_anchors,
     prepare_sample_epoch_layout,
@@ -189,10 +190,10 @@ class TrainingCostModel:
         features["proposal"] += float(rows * rank * (h + rank + v))
         if proposal.get("type") == "sequential_rnn":
             features["proposal"] -= float(rows * h * v)
-        if "selector" in proposal.get("type", ""):
+        if proposal.get("type") in LATTICE_PROPOSAL_TYPES:
             topk = int(proposal.get("top_k", 16))
             features["proposal"] += float(rows * topk * topk * max(rank, 1))
-        if r["backbone"].get("schedule") == "stepwise":
+        if r["backbone"].get("schedule") == "autoregressive":
             features["backbone"] = float((k - 1) * length * (h * h + length * h))
         return features
 
@@ -293,8 +294,10 @@ class WindowPlanner:
         mask = torch.as_tensor(data["loss_mask"]).reshape(1, -1)
         valid = torch.as_tensor(data["attention_mask"]).reshape(1, -1).bool()
         length = int(valid.sum())
-        eagle = self.config.composable_config["backbone"].get("schedule") == "stepwise"
-        mode = getattr(self.args, "supervision_mode", "sampled") if eagle else "sampled"
+        autoregressive = (
+            self.config.composable_config["backbone"].get("schedule") == "autoregressive"
+        )
+        mode = getattr(self.args, "supervision_mode", "sampled") if autoregressive else "sampled"
         count = self.args.num_anchors
         layout = prepare_sample_epoch_layout(
             ids,
@@ -306,7 +309,7 @@ class WindowPlanner:
             seed=self.args.seed,
             epoch=epoch,
             supervision_mode=mode,
-            minimum_anchor=1 if eagle else 0,
+            minimum_anchor=1 if autoregressive else 0,
         )
         anchors = tuple(layout.anchor_positions[layout.block_keep_mask].tolist())
         counts = ()

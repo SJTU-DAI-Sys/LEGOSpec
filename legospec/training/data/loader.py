@@ -45,6 +45,7 @@ from legospec.data.dataset import (
     VlmDataCollatorWithPadding,
     load_training_json,
 )
+from legospec.data.multimodal import load_image_processor
 from legospec.distributed import get_dp_group, get_draft_sp_group, get_sp_ulysses_group
 from legospec.modeling.config_utils import load_text_model_config
 from legospec.training.target.setup import required_hidden_layer_ids
@@ -59,18 +60,33 @@ def _build_processed_dataset(
     num_proc: Optional[int] = None,
 ):
     columns = getattr(args, "train_data_columns", None)
+    multimodal = getattr(args, "multimodal", False)
+    processor = (
+        load_image_processor(
+            args.target_model_path,
+            trust_remote_code=args.trust_remote_code,
+        )
+        if multimodal
+        else None
+    )
     columns_key = f"-columns={columns!r}" if columns is not None else ""
+    if multimodal:
+        stat = Path(train_data_path).stat()
+        columns_key += f"-multimodal-v1-{stat.st_size}-{stat.st_mtime_ns}"
     cache_key = hashlib.md5(
         f"{train_data_path}-{args.max_length}-{args.chat_template}-{args.target_model_path}-preformatted={args.is_preformatted}{columns_key}".encode()
     ).hexdigest()
     raw_dataset = load_training_json(
         train_data_path,
         columns=columns,
+        multimodal=multimodal,
         cache_dir=os.path.join(args.cache_dir, cache_namespace, "raw_dataset"),
     )
     return build_training_dataset(
         dataset=raw_dataset,
         tokenizer=tokenizer,
+        multimodal=multimodal,
+        processor=processor,
         chat_template=args.chat_template,
         max_length=args.max_length,
         is_preformatted=args.is_preformatted,
@@ -89,9 +105,7 @@ def _has_valid_anchor_supervision(value, *, block_size: int) -> bool:
     max_anchor = int(loss_mask.numel()) - int(block_size)
     if max_anchor < 0:
         return False
-    current = loss_mask[: max_anchor + 1] > 0.5
-    following = loss_mask[1 : max_anchor + 2] > 0.5
-    return bool((current & following).any().item())
+    return bool((loss_mask > 0.5).unfold(0, int(block_size), 1).all(-1).any().item())
 
 
 def _prepare_dataloader(args, dataset, *, train_data_path: str):
@@ -155,6 +169,59 @@ def build_train_dataloader(
             num_proc=num_proc,
         )
     return _prepare_dataloader(args, dataset, train_data_path=train_data_path)
+
+
+def build_validation_loader(args, tokenizer):
+    """Replay the held-out set on each TP replica; count each sample only once."""
+    dataset = None
+    if dist.get_rank() == 0:
+        dataset = _build_processed_dataset(
+            args,
+            tokenizer,
+            train_data_path=args.val_data_path,
+            cache_namespace="validation",
+            num_proc=1,
+        )
+    dist.barrier()
+    if dataset is None:
+        dataset = _build_processed_dataset(
+            args,
+            tokenizer,
+            train_data_path=args.val_data_path,
+            cache_namespace="validation",
+            num_proc=1,
+        )
+    if not len(dataset):
+        raise ValueError("Validation dataset is empty")
+    if not all(
+        _has_valid_anchor_supervision(row, block_size=args.block_size)
+        for row in dataset
+    ):
+        raise ValueError("Each validation example must have trainable assistant labels")
+    collator = DataCollatorWithPadding(
+        pad_to_length=args.max_length if args.pad_to_max_length else None,
+        sp_degree=dist.get_world_size(get_draft_sp_group()),
+        ulysses_degree=dist.get_world_size(get_sp_ulysses_group()),
+    )
+
+    def collate(rows):
+        count = len(rows)
+        if args.shard_draft_by_tp:
+            rows = rows + [rows[-1]] * (args.batch_size - count)
+        batch = collator(rows)
+        batch["_validation_keep"] = torch.arange(len(rows)) < count
+        batch["_anchor_epoch"] = 0
+        return batch
+
+    return DataLoader(
+        dataset,
+        batch_size=args.batch_size,
+        shuffle=False,
+        collate_fn=collate,
+        num_workers=0,
+        drop_last=False,
+        generator=torch.Generator().manual_seed(args.seed),
+    )
 
 
 def build_hidden_cache_dataloader(args, tokenizer, *, required_layer_ids: set[int]):

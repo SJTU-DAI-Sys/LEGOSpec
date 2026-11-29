@@ -3,7 +3,7 @@
 import math
 from copy import deepcopy
 
-from .loss_config import SELECTOR_TYPES, normalize_training_recipe, selector_mode
+from .loss_config import LATTICE_PROPOSAL_TYPES, normalize_training_recipe
 from .schema import (
     ACCESS,
     ACCESS_TYPES,
@@ -28,15 +28,15 @@ def _validate_expanded(config):
     for required in ("context", "backbone", "attention_configs"):
         if required not in r:
             raise ValueError("composable_config requires " + required)
-    stepwise = r["backbone"].get("schedule") == "stepwise"
-    if stepwise:
+    autoregressive = r["backbone"].get("schedule") == "autoregressive"
+    if autoregressive:
         if r["backbone"].get("input_fusion") != "concat_hidden":
-            raise ValueError("stepwise requires concat_hidden input fusion")
+            raise ValueError("autoregressive requires concat_hidden input fusion")
         if config.attention_dropout:
             raise ValueError("EAGLE3 currently requires attention_dropout=0")
         r.setdefault("proposal", {"type": "parallel"})
         if r["proposal"] != {"type": "parallel"}:
-            raise ValueError("stepwise currently supports parallel projection only")
+            raise ValueError("autoregressive currently supports parallel projection only")
         r.setdefault(
             "objective", {"type": "soft_ce", "loss_decay_gamma": -1 / math.log(0.8)}
         )
@@ -48,17 +48,20 @@ def _validate_expanded(config):
     integer(config.num_target_layers, "num_target_layers")
     fields(r["context"], FIELDS["context"], "context")
     if r["context"].get("type") not in ("concat_projection", "gated_fusion"):
-        raise ValueError("context.type must be dflash, dflare or stepwise")
+        raise ValueError("context.type must be concat_projection or gated_fusion")
     if "normalize" in r["context"]:
         boolean(r["context"]["normalize"], "context.normalize")
-    if r["backbone"].get("schedule", "parallel") not in ("parallel", "stepwise"):
+    if r["backbone"].get("schedule", "parallel") not in (
+        "parallel",
+        "autoregressive",
+    ):
         raise ValueError("Unsupported backbone schedule")
     if r["backbone"].get("input_fusion", "identity") not in (
         "identity",
         "concat_hidden",
     ):
         raise ValueError("Unsupported input fusion")
-    if not stepwise and r["backbone"].get("input_fusion", "identity") != "identity":
+    if not autoregressive and r["backbone"].get("input_fusion", "identity") != "identity":
         raise ValueError("parallel schedule requires identity input fusion")
     if "fusion" in r["context"]:
         if r["context"]["type"] != "gated_fusion" or r["context"]["fusion"] not in (
@@ -149,7 +152,7 @@ def _validate_expanded(config):
                 )
         if "local_operator" in layer:
             layer["local_operator"] = op
-        if stepwise and (
+        if autoregressive and (
             len(b["layers"]) != 1
             or kind != "gqa"
             or access != "dense"
@@ -268,23 +271,22 @@ def _validate_expanded(config):
                 raise ValueError("invalid DSA stage")
     p = r.get("proposal", {})
     fields(p, set().union(*(FIELDS[name] for name in PROPOSAL_TYPES)), "proposal")
-    if not stepwise and p.get("type") not in PROPOSAL_TYPES:
+    if not autoregressive and p.get("type") not in PROPOSAL_TYPES:
         raise ValueError("unsupported proposal.type")
     fields(p, FIELDS.get(p.get("type"), set()), "proposal")
     if p and p["type"] != "parallel":
         integer(p.setdefault("rank", 256), "proposal.rank")
-    if p.get("type") in SELECTOR_TYPES:
-        integer(p.setdefault("top_k", 16), "selector.top_k")
+    if p.get("type") in LATTICE_PROPOSAL_TYPES:
+        integer(p.setdefault("top_k", 16), "proposal.top_k")
         if p["top_k"] > config.vocab_size:
-            raise ValueError("selector.top_k exceeds vocab_size")
-        boolean(p.setdefault("stop_gradient", False), "selector.stop_gradient")
-        p["selector_mode"] = selector_mode(p)
+            raise ValueError("proposal.top_k exceeds vocab_size")
+        boolean(p.setdefault("stop_gradient", False), "proposal.stop_gradient")
     if "dsa" in accesses:
         if (
             any(layer["access"] != "dsa" for layer in b["layers"])
-            or p["type"] in SELECTOR_TYPES
+            or p["type"] in LATTICE_PROPOSAL_TYPES
         ):
-            raise ValueError("DSA requires all layers using dsa and no Selector")
+            raise ValueError("DSA requires all layers using dsa and no lattice proposal")
         if config.execution_config["attention_backend"] != "sdpa":
             raise ValueError("DSA currently supports SDPA only")
     if config.execution_config["attention_backend"] == "flex_attention":
@@ -302,10 +304,10 @@ def _validate_expanded(config):
                     raise ValueError("FlexAttention requires QK/V dimensions >=16")
     check_objective(r["objective"])
     if (
-        p.get("type") not in SELECTOR_TYPES
-        and r["objective"].get("type") == "selector_losses"
+        p.get("type") not in LATTICE_PROPOSAL_TYPES
+        and r["objective"].get("type") in ("selector_losses", "corrector_losses")
     ):
-        raise ValueError("selector_losses requires proposal=selector")
+        raise ValueError("base/final losses require selector or residual_corrector")
     r = normalize_training_recipe(r)
     return r
 

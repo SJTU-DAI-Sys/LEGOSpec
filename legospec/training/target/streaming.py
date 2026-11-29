@@ -152,6 +152,14 @@ def _broadcast_input(args, topology, data):
             src=topology.target_tp_leader_global_rank,
             group=topology.target_tp_group,
         )
+    if getattr(args, "multimodal", False):
+        media = [data["vision"] if topology.is_target_leader else None]
+        dist.broadcast_object_list(
+            media,
+            src=topology.target_tp_leader_global_rank,
+            group=topology.target_tp_group,
+        )
+        return (*values, media[0])
     return values
 
 
@@ -171,9 +179,10 @@ def _packet_spec(args, topology, metadata):
 
 
 def _target_packet(args, topology, target, metadata, values):
-    (input_ids, attention_mask, loss_mask) = values
+    input_ids, attention_mask, loss_mask, *media = values
+    vision = {"vision": media[0]} if media else {}
     target_output = target.generate_training_data(
-        input_ids, attention_mask, loss_mask, return_logits=False
+        input_ids, attention_mask, loss_mask, return_logits=False, **vision
     )
     if not topology.is_target_leader:
         return None
@@ -209,8 +218,8 @@ def packet_metadata(session):
     if (
         getattr(session.args, "training_mode", "legacy") == "optimized"
         and (recipe["objective"].get("loss_decay_gamma") is None)
-        and (not session.draft.uses_hidden_feedback)
-        and (branches.is_selector or session.draft.config.indexer_config is not None)
+        and (session.draft.backbone_schedule != "autoregressive")
+        and (branches.has_base_final or session.draft.config.indexer_config is not None)
     ):
         metadata["streamed_window_recipe"] = copy.deepcopy(recipe)
         metadata["streamed_window_indexer"] = (

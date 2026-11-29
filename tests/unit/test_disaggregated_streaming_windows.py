@@ -34,7 +34,7 @@ def seeded():
 
 
 def model_and_branches():
-    model = wrapper("dpal_renyi", "selector")
+    model = wrapper("dpal_renyi", "residual_corrector")
     recipe = model.draft_model.config.composable_config
     recipe["objective"]["base"] = dict(type="soft_ce", weight=0.2)
     recipe["objective"]["final"]["rho"] = 0.3
@@ -341,6 +341,56 @@ def test_background_metadata_error_is_propagated(monkeypatch):
     assert [next(stream)["order"] for _ in range(3)] == [0, 1, 2]
     with pytest.raises(RuntimeError, match="metadata worker fixture failure"):
         next(stream)
+
+
+def test_multimodal_batch_reaches_each_target_rank(monkeypatch):
+    args = SimpleNamespace(target_batch_size=1, max_length=4, multimodal=True)
+    topology = SimpleNamespace(
+        is_target_leader=True,
+        target_tp_leader_global_rank=2,
+        target_tp_group="target-tp",
+    )
+    inputs = next(batches(1))
+    inputs["vision"] = [{"image_paths": ["/images/a.jpg"], "prompt_ids": [1, 7, 2]}]
+    monkeypatch.setattr(torch.Tensor, "cuda", lambda tensor, **kwargs: tensor)
+
+    broadcasts = []
+    wire_media = []
+
+    def broadcast_media(payload, *, src, group):
+        assert (src, group) == (2, "target-tp")
+        if topology.is_target_leader:
+            wire_media.extend(payload)
+        else:
+            payload[:] = wire_media
+
+    with (
+        patch.object(
+            streaming.dist, "broadcast", side_effect=lambda t, **kw: broadcasts.append(kw)
+        ),
+        patch.object(
+            streaming.dist, "broadcast_object_list", side_effect=broadcast_media
+        ),
+    ):
+        leader_batch = streaming._broadcast_input(args, topology, inputs)
+        assert leader_batch[-1] == inputs["vision"]
+        topology.is_target_leader = False
+        empty = torch.empty
+        with patch.object(
+            streaming.torch,
+            "empty",
+            side_effect=lambda shape, dtype, device: empty(shape, dtype=dtype),
+        ):
+            follower_batch = streaming._broadcast_input(args, topology, None)
+    assert broadcasts == [dict(src=2, group="target-tp")] * 6
+    assert follower_batch[-1] == inputs["vision"]
+    with patch.object(streaming, "select_target_features") as select:
+        target = SimpleNamespace(generate_training_data=select)
+        packet = streaming._target_packet(args, topology, target, {}, follower_batch)
+        assert packet is None
+        select.assert_called_once_with(
+            *follower_batch[:3], return_logits=False, vision=inputs["vision"]
+        )
 
 
 def test_wire_schema_and_target_send_order_resume_and_partial_window():

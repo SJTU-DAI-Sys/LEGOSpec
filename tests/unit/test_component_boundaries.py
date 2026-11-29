@@ -45,10 +45,10 @@ def tiny_model(proposal):
     }
     if proposal != "parallel":
         recipe["proposal"]["rank"] = 4
-    if proposal == "residual_selector":
+    if proposal in ("selector", "residual_corrector"):
         recipe["proposal"]["top_k"] = 3
         recipe["objective"] = {
-            "type": "selector_losses",
+            "type": "corrector_losses" if proposal == "residual_corrector" else "selector_losses",
             "loss_decay_gamma": None,
             "base": {"type": "hard_ce", "weight": 1.0},
             "final": {"type": "hard_ce", "weight": 1.0},
@@ -70,7 +70,7 @@ def tiny_model(proposal):
 
 
 @pytest.mark.parametrize(
-    "algorithm", ["parallel", "rnn", "sequential_rnn", "residual_selector"]
+    "algorithm", ["parallel", "rnn", "sequential_rnn", "residual_corrector"]
 )
 def test_algorithm_export_loads_outside_checkout(algorithm):
     from legospec.training.runtime.checkpoint import export_draft

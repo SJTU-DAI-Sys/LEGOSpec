@@ -109,7 +109,9 @@ def iter_logical_batches(session, phase):
         batches = ordered_cpu_batches(batches, depth)
     if getattr(session.args, "h2d_prefetch", False):
         batches = cuda_prefetched_batches(
-            batches, session.draft.target_layer_ids, session.args.require_target_last_hidden
+            batches,
+            session.draft.target_layer_ids,
+            session.args.require_target_last_hidden,
         )
     yield from batches
 
@@ -232,6 +234,24 @@ def log_window(session, window, grad_norm):
         )
 
 
+def intermediate_checkpoint_due(session):
+    if getattr(session.args, "save_strategy", "interval") == "midpoint":
+        import math
+
+        updates = sum(
+            math.ceil(
+                phase.batch_count(session.steps_per_epoch)
+                / session.args.accumulation_steps
+            )
+            for phase in session.phases
+        )
+        return updates > 1 and session.state.optimizer_step == (updates + 1) // 2
+    return session.state.optimizer_step % session.args.save_interval == 0 or (
+        getattr(session.args, "save_every_epoch", False)
+        and epoch_checkpoint_due(session.state, session.args.accumulation_steps)
+    )
+
+
 def run_draft(session, *, batch_source=iter_logical_batches, save=None, log=log_window):
     """The sole training loop, also exercised directly by CPU runner tests.
 
@@ -253,6 +273,11 @@ def run_draft(session, *, batch_source=iter_logical_batches, save=None, log=log_
         session.resume_state["rng_state"] if session.resume_state is not None else None
     )
     accumulated = 0
+    from legospec.training.runtime.validation import validate
+
+    validation_enabled = getattr(session, "val_dataloader", None) is not None
+    if validation_enabled:
+        validate(session)
     if torch.cuda.is_available():
         torch.cuda.reset_peak_memory_stats()
 
@@ -350,12 +375,16 @@ def run_draft(session, *, batch_source=iter_logical_batches, save=None, log=log_
                 planner.commit(state.phase_step)
             if accumulated == args.accumulation_steps:
                 update()
-            epoch_boundary = getattr(
-                args, "save_every_epoch", False
-            ) and epoch_checkpoint_due(state, args.accumulation_steps)
-            if accumulated == 0 and (
-                state.optimizer_step % args.save_interval == 0 or epoch_boundary
+            if (
+                accumulated == 0
+                and validation_enabled
+                and (
+                    state.optimizer_step % args.val_interval == 0
+                    or epoch_checkpoint_due(state, args.accumulation_steps)
+                )
             ):
+                validate(session)
+            if accumulated == 0 and intermediate_checkpoint_due(session):
                 suffix = (
                     f"step_{state.global_step}"
                     if session.topology is not None
@@ -373,6 +402,10 @@ def run_draft(session, *, batch_source=iter_logical_batches, save=None, log=log_
             )
         if accumulated:
             update(tail=True)
+            if intermediate_checkpoint_due(session):
+                save(session, cur_phase.checkpoint_prefix + f"step_{state.global_step}")
+        if validation_enabled:
+            validate(session)
         if session.topology is None:
             prefix = "composable"
             memory = log_cuda_peak(cur_phase.name)

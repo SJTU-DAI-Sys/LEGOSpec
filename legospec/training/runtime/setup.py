@@ -27,6 +27,7 @@ from legospec.modeling.draft.schema import fields
 from legospec.training.data.loader import (
     _build_target_loader,
     build_loader,
+    build_validation_loader,
 )
 from legospec.training.execution.step import TrainingStep
 from legospec.training.runtime.checkpoint import (
@@ -156,6 +157,8 @@ def build_training_session(args):
         dist.barrier()
         session.dataloader = build_loader(session, tokenizer)
         session.steps_per_epoch = len(session.dataloader)
+        if args.val_data_path:
+            session.val_dataloader = build_validation_loader(args, tokenizer)
     session.total_steps = optimizer_step_count(
         session.phases, session.steps_per_epoch, args.accumulation_steps
     )
@@ -317,11 +320,11 @@ def initialize(session):
         draft = build_model(args)
     draft.requires_grad_(True)
     if (
-        not draft.uses_hidden_feedback
+        draft.backbone_schedule != "autoregressive"
         and getattr(args, "supervision_mode", "sampled") != "sampled"
     ):
         raise ValueError("supervision_mode=all is currently EAGLE3-only")
-    if draft.uses_hidden_feedback:
+    if draft.backbone_schedule == "autoregressive":
         args.complete_blocks = True
     draft.config.composable_config = normalize_training_recipe(
         draft.config.composable_config

@@ -1,12 +1,13 @@
 # Data
 
-This package prepares conversations, captures target hidden states, and reads and writes feature caches. It contains six implementation modules and one public entrypoint.
+This package prepares conversations, captures target hidden states, and reads and writes feature caches. It provides the shared data interfaces for capture and training.
 
 ## Conversation datasets
 
 - `template.py`: chat-template definitions and registration.
 - `parse.py`: General, Harmony, and Thinking parsers.
 - `dataset.py`: JSONL field projection, text/vision preprocessing, tokenization, loss masks, HF Dataset construction, and text/vision collators.
+- `multimodal.py`: ordered image binding shared by training and native inference, processor-derived image token counts, and assistant loss masks. Preprocessed records retain paths and prompt IDs for native target preprocessing without storing pixel tensors.
 - `__init__.py`: public dataset and hidden-cache interfaces.
 
 Collators receive sequence-parallel dimensions explicitly. Training samplers and DataLoader construction belong to `training/data/loader.py`.

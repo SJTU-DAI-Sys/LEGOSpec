@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-"""Configured base/final branches for residual and strict top-K Selectors."""
+"""Configured base/final losses for candidate selection and residual correction."""
 
 from copy import deepcopy
 from dataclasses import replace
@@ -8,7 +8,7 @@ from dataclasses import replace
 from torch import nn
 
 from legospec.modeling.draft.loss_config import (
-    SELECTOR_TYPES,
+    LATTICE_PROPOSAL_TYPES,
     normalize_training_recipe,
 )
 from legospec.modeling.draft.objective.token import CandidateCEObjective
@@ -21,11 +21,11 @@ class LossBranches(nn.Module):
 
         self.recipe = normalize_training_recipe(recipe)
         prediction_type = self.recipe.get("proposal", {}).get("type", "autoregressive")
-        self.is_selector = prediction_type in SELECTOR_TYPES
+        self.has_base_final = prediction_type in LATTICE_PROPOSAL_TYPES
         outer = self.recipe["objective"]
         definitions = (
             [("final", outer["final"]), ("base", outer["base"])]
-            if self.is_selector
+            if self.has_base_final
             else [("final", {**outer, "weight": 1.0})]
         )
         self.weights = {}
@@ -40,16 +40,16 @@ class LossBranches(nn.Module):
             proposal_type = (
                 "parallel"
                 if name == "base"
-                else "selector_full_vocab"
-                if self.is_selector
+                else "residual_corrector"
+                if self.has_base_final
                 else prediction_type
             )
             if (
-                self.is_selector
+                self.has_base_final
                 and name == "final"
-                and self.recipe["proposal"]["selector_mode"] == "candidate_only"
+                and prediction_type == "selector"
             ):
-                self.objectives[name] = CandidateCEObjective(item, "selector_topk")
+                self.objectives[name] = CandidateCEObjective(item, "selector")
             else:
                 self.objectives[name] = build_objective(item, proposal_type)
         self.needs_teacher = any(o.needs_teacher for o in self.objectives.values())

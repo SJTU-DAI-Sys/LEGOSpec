@@ -28,10 +28,12 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
 
 import torch
-from datasets import Dataset, load_dataset
+from datasets import Dataset, Features, Value, load_dataset
 from datasets import Dataset as HFDataset
+from datasets import List as DatasetList
 from transformers import ImageProcessingMixin, PreTrainedTokenizer
 
+from legospec.data.multimodal import image_paths, preprocess_image_dialogue
 from legospec.data.parse import GeneralParser, HarmonyParser, ThinkingParser
 from legospec.data.template import TEMPLATE_REGISTRY, ChatTemplate
 
@@ -301,6 +303,7 @@ def build_training_dataset(
     is_preformatted: Optional[bool] = False,
     train_only_last_turn: Optional[bool] = False,
     capture_errors: bool = False,
+    multimodal: bool = False,
 ) -> HFDataset:
     """
     build training dataset
@@ -336,8 +339,8 @@ def build_training_dataset(
     Returns:
         The processed HF dataset.
     """
-    if is_vlm:
-        assert processor is not None, "processor must be provided when is_vlm is True"
+    if is_vlm or multimodal:
+        assert processor is not None, "image preprocessing requires a target processor"
 
     # Validate chat_template requirement
     if chat_template is None:
@@ -355,6 +358,21 @@ def build_training_dataset(
 
     def preprocess_function(examples):
         # Handle different dataset formats
+        if multimodal:
+            samples = [
+                preprocess_image_dialogue(
+                    processor,
+                    conversation,
+                    images,
+                    template,
+                    max_length,
+                    train_only_last_turn=train_only_last_turn,
+                )
+                for conversation, images in zip(
+                    examples["conversations"], examples["image"], strict=True
+                )
+            ]
+            return {name: [sample[name] for sample in samples] for name in samples[0]}
         if is_vlm:
             processed = preprocess_vlm_conversations(
                 processor,
@@ -418,7 +436,7 @@ def build_training_dataset(
         os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
     # adjust batch size based on dataset type
-    if is_vlm:
+    if is_vlm or multimodal:
         batch_size = (
             200  # reduce batch size for VLM datasets to avoid PyArrow offset overflow
         )
@@ -426,6 +444,20 @@ def build_training_dataset(
         batch_size = 1000  # default for conversations
     map_function = preprocess_function
     map_kwargs = {}
+    if multimodal:
+        features = {
+            name: DatasetList(DatasetList(Value("int64")))
+            for name in ("input_ids", "loss_mask", "attention_mask")
+        }
+        features["vision"] = {
+            "image_paths": DatasetList(Value("string")),
+            "prompt_ids": DatasetList(Value("int64")),
+        }
+        if capture_errors:
+            features.update(
+                source_index=Value("int64"), preprocessing_error=Value("string")
+            )
+        map_kwargs["features"] = Features(features)
     if capture_errors:
 
         def preprocess_with_errors(examples, indices):
@@ -436,6 +468,8 @@ def build_training_dataset(
                 "source_index": [],
                 "preprocessing_error": [],
             }
+            if multimodal:
+                results["vision"] = []
             for offset, source_index in enumerate(indices):
                 single = {key: [values[offset]] for key, values in examples.items()}
                 try:
@@ -446,11 +480,15 @@ def build_training_dataset(
                         )
                     for key in ("input_ids", "loss_mask", "attention_mask"):
                         results[key].append(processed[key][0])
+                    if multimodal:
+                        results["vision"].append(processed["vision"][0])
                     results["preprocessing_error"].append("")
                 except Exception as exc:
                     empty = torch.empty((1, 0), dtype=torch.long)
                     for key in ("input_ids", "loss_mask", "attention_mask"):
                         results[key].append(empty.clone())
+                    if multimodal:
+                        results["vision"].append({"image_paths": [], "prompt_ids": []})
                     results["preprocessing_error"].append(
                         f"{type(exc).__name__}: {exc}"
                     )
@@ -476,7 +514,7 @@ def build_training_dataset(
     return dataset
 
 
-def _project_jsonl(path, columns, source_identity):
+def _project_jsonl(path, columns, source_identity, multimodal=False):
     # source_identity participates in the generator cache fingerprint. A source
     # edited in place must not silently reuse an older Arrow dataset.
     import json
@@ -494,6 +532,24 @@ def _project_jsonl(path, columns, source_identity):
             record = decode(line)
             if not isinstance(record, dict):
                 raise ValueError(f"Expected a JSON object at {path}:{line_number}")
+            if multimodal:
+                record["image"] = image_paths(record.get("image"))
+                if "image_id" in columns:
+                    ids = record.get("image_id")
+                    record["image_id"] = (
+                        [] if ids is None else [ids] if isinstance(ids, str) else ids
+                    )
+                if "conversations" in record:
+                    record["conversations"] = [
+                        {
+                            "role": turn["role"],
+                            "content": turn["content"],
+                            "reasoning_content": turn.get("reasoning_content")
+                            if turn.get("reasoning_content") is not None
+                            else turn.get("thinking"),
+                        }
+                        for turn in record["conversations"]
+                    ]
             missing = set(columns) - record.keys()
             if missing:
                 raise ValueError(
@@ -502,12 +558,34 @@ def _project_jsonl(path, columns, source_identity):
             yield {column: record[column] for column in columns}
 
 
-def load_training_json(data_files, *, columns=None, cache_dir=None):
+def load_training_json(data_files, *, columns=None, cache_dir=None, multimodal=False):
     """Keep the standard loader unless explicit JSONL projection is requested.
 
     Projection preserves selected values and source order, including all turns.
     Auxiliary inputs such as tools can be selected alongside conversations.
     """
+    features = None
+    if multimodal:
+        schema = {
+            "conversations": DatasetList(
+                {
+                    "role": Value("string"),
+                    "content": Value("string"),
+                    "reasoning_content": Value("string"),
+                }
+            ),
+            "image": DatasetList(Value("string")),
+            "image_id": DatasetList(Value("string")),
+        }
+        columns = tuple(schema) if columns is None else tuple(columns)
+        if (
+            not {"conversations", "image"} <= set(columns)
+            or set(columns) - schema.keys()
+        ):
+            raise ValueError(
+                "Multimodal JSONL projection needs conversations and image, with optional image_id"
+            )
+        features = Features({name: schema[name] for name in columns})
     if columns is None:
         if isinstance(data_files, Path):
             data_files = str(data_files)
@@ -525,8 +603,10 @@ def load_training_json(data_files, *, columns=None, cache_dir=None):
             "path": str(path),
             "columns": columns,
             "source_identity": (stat.st_size, stat.st_mtime_ns),
+            **({"multimodal": True} if multimodal else {}),
         },
         cache_dir=cache_dir,
+        features=features,
     )
 
 
@@ -644,6 +724,14 @@ class DataCollatorWithPadding:
         }
         if batch_position_ids is not None:
             batch["position_ids"] = batch_position_ids
+        if "vision" in features[0]:
+            batch["vision"] = [
+                {
+                    "image_paths": item["vision"]["image_paths"],
+                    "prompt_ids": item["vision"]["prompt_ids"].tolist(),
+                }
+                for item in features
+            ]
         if all("hidden_state" in item for item in features):
             assert all("target" in item for item in features), (
                 "target is required when hidden_state is provided"

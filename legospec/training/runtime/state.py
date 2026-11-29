@@ -79,6 +79,8 @@ class TrainingSession:
     components: TargetEmbeddingsAndHead | SharedTargetEmbeddingsAndHead | None = None
     target: TrainingTargetModel | None = None
     dataloader: DataLoader | None = None
+    val_dataloader: DataLoader | None = None
+    last_validation_step: int | None = None
     optimizer: BF16Optimizer | None = None
     tracker: Tracker | None = None
     topology: DisaggregatedTopology | None = None

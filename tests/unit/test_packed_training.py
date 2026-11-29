@@ -1,6 +1,8 @@
 """Packed execution must preserve the existing mathematical objective."""
 
 from copy import deepcopy
+from legospec.modeling.draft.loss_config import LATTICE_PROPOSAL_TYPES
+
 import pytest
 import torch
 from test_vocab_reuse import wrapper, OBJECTIVES
@@ -14,15 +16,15 @@ from legospec.training.data.batch import prepare_layout
         "markov",
         "rnn",
         "sequential_rnn",
-        "residual_selector",
-        "topk_selector",
+        "residual_corrector",
+        "selector",
     ],
 )
 @pytest.mark.parametrize("kind", OBJECTIVES)
 def test_packed_matches_padded(kind, proposal):
     torch.manual_seed(42)
     torch.set_num_threads(1)
-    if proposal == "topk_selector" and kind != "hard_ce":
+    if proposal == "selector" and kind != "hard_ce":
         pytest.skip("Existing candidate-only CE contract")
     legacy = wrapper(kind, proposal)
     packed = deepcopy(legacy)
@@ -222,7 +224,7 @@ def test_eagle3_packing(mode, chunk):
 
 
 @pytest.mark.parametrize(
-    "proposal", ["parallel", "rnn", "sequential_rnn", "residual_selector"]
+    "proposal", ["parallel", "rnn", "sequential_rnn", "residual_corrector"]
 )
 @pytest.mark.parametrize("cpu_plan", [False, True])
 def test_empty_rank_still_has_gradients(proposal, cpu_plan):
@@ -253,7 +255,7 @@ def test_empty_rank_still_has_gradients(proposal, cpu_plan):
             assert torch.isfinite(p.grad).all() and not p.grad.count_nonzero(), name
 
 
-@pytest.mark.parametrize("proposal", ["parallel", "rnn", "residual_selector"])
+@pytest.mark.parametrize("proposal", ["parallel", "rnn", "residual_corrector"])
 @pytest.mark.parametrize("chunk", [0, 2])
 def test_sequence_balanced_dpal_keeps_sample_owners(proposal, chunk):
     from legospec.modeling.draft.objective.composition import LossBranches
@@ -263,7 +265,7 @@ def test_sequence_balanced_dpal_keeps_sample_owners(proposal, chunk):
     legacy.objective_chunk_blocks = chunk
     recipe = deepcopy(legacy.draft_model.config.composable_config)
     objective = (
-        recipe["objective"]["final"] if "selector" in proposal else recipe["objective"]
+        recipe["objective"]["final"] if proposal in LATTICE_PROPOSAL_TYPES else recipe["objective"]
     )
     objective["reduction"] = "sequence_anchor_mean"
     legacy.loss_branches = LossBranches(recipe)

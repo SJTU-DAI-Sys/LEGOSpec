@@ -18,8 +18,7 @@ PROPOSAL_TYPES = (
     "rnn",
     "sequential_rnn",
     "selector",
-    "residual_selector",
-    "topk_selector",
+    "residual_corrector",
 )
 MLA_DEFAULTS = dict(
     num_attention_heads=16,
@@ -92,7 +91,7 @@ FIELDS = {
     "markov": {"type", "rank"},
     "rnn": {"type", "rank"},
     "sequential_rnn": {"type", "rank"},
-    "selector": {"type", "rank", "top_k", "selector_mode", "stop_gradient"},
+    "selector": {"type", "rank", "top_k", "stop_gradient"},
     "component": {"type", "weight"},
     "branch": {"weight"},
     "objective": {"type", "loss_decay_gamma"},
@@ -101,8 +100,8 @@ FIELDS = {
     "dpal_renyi": {"type", "loss_decay_gamma", "rho", "reduction", "local_loss"},
     "selector_losses": {"type", "loss_decay_gamma", "base", "final"},
 }
-FIELDS["residual_selector"] = set(FIELDS["selector"])
-FIELDS["topk_selector"] = set(FIELDS["selector"])
+FIELDS["residual_corrector"] = set(FIELDS["selector"])
+FIELDS["corrector_losses"] = set(FIELDS["selector_losses"])
 
 
 def fields(value, allowed, path):
@@ -158,6 +157,7 @@ def check_objective(value, path="objective", branch=False, component=False):
     if not isinstance(kind, str) or kind not in TOKEN_OBJECTIVES | BLOCK_OBJECTIVES | {
         "weighted_sum",
         "selector_losses",
+        "corrector_losses",
     }:
         raise ValueError(path + ": unsupported objective")
     allowed = set(FIELDS.get(kind, FIELDS["objective"]))
@@ -169,9 +169,9 @@ def check_objective(value, path="objective", branch=False, component=False):
     fields(value, allowed, path)
     if "weight" in value:
         number(value["weight"], path + ".weight")
-    if kind == "selector_losses":
+    if kind in ("selector_losses", "corrector_losses"):
         if branch or component:
-            raise ValueError("selector_losses is an outer objective only")
+            raise ValueError("base/final losses require an outer objective")
         for side in ("base", "final"):
             if side in value:
                 check_objective(value[side], path + "." + side, branch=True)

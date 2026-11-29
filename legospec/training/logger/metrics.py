@@ -63,7 +63,7 @@ def acceptance_metric_terms(
             probabilities["draft_probabilities"] = (
                 vocab_cache.peek_detached_probabilities(prediction.draft_logits)
             )
-    if getattr(proposal, "full_vocab_residual", False):
+    if hasattr(proposal, "residual_corrector"):
         greedy_ids, _, _ = proposal.sample_full_vocab(
             prediction.base_logits.flatten(0, 1),
             hidden.flatten(0, 1),

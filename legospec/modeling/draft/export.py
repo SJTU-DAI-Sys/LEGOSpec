@@ -123,7 +123,7 @@ def export_composable(model, save_dir, *, state_dict=None):
             )
         if module == PREFIX + "modeling.draft.modeling":
             text += (
-                "\n# Direct closure for Transformers 4.57 local-directory loading.\n"
+                "\n# Direct closure for Transformers local-directory loading.\n"
             )
             text += (
                 "\n".join(

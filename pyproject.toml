@@ -43,7 +43,6 @@ train = [
     "psutil",
     "pydantic",
     "PyYAML>=6.0",
-    "qwen-vl-utils==0.0.11",
     "rich",
     "typing-extensions",
     "wandb",

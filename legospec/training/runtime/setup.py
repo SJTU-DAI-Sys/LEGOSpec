@@ -20,19 +20,13 @@ from transformers import AutoTokenizer
 from legospec.distributed import get_tp_group, print_on_rank0
 from legospec.modeling.config_utils import load_text_model_config
 from legospec.modeling.draft import LegoSpecConfig, LegoSpecModel
-from legospec.modeling.draft.loss_config import (
-    normalize_training_recipe,
-)
-from legospec.modeling.draft.schema import fields
+from legospec.modeling.draft.recipe import fields
 from legospec.training.data.loader import (
     _build_target_loader,
     build_loader,
     build_validation_loader,
 )
 from legospec.training.execution.step import TrainingStep
-from legospec.training.runtime.checkpoint import (
-    _load_common_state,
-)
 from legospec.training.runtime.state import phases
 from legospec.training.target.setup import (
     build_target_and_components,
@@ -119,7 +113,15 @@ def build_training_session(args):
         if topology.rank == 0:
             os.makedirs(args.cache_dir, exist_ok=True)
         dist.barrier()
-        session.resume_state = _load_common_state(args.resume_from)
+        session.resume_state = (
+            torch.load(
+                Path(args.resume_from) / "training_state.pt",
+                map_location="cpu",
+                weights_only=False,
+            )
+            if args.resume_from is not None
+            else None
+        )
         if topology.is_draft:
             initialize(session)
         source = topology.draft_global_ranks[0]
@@ -257,6 +259,10 @@ def build_config(args, *, source_config=None, model_role=None):
         "flex_attention_backend": args.flex_attention_backend,
         "gdn_backend": getattr(args, "gdn_backend", "auto"),
     }
+    if args.target_layer_ids:
+        recipe["context"]["target_layer_ids"] = [
+            int(value) for value in args.target_layer_ids.split(",")
+        ]
     config = LegoSpecConfig(
         **values,
         composable_config=recipe,
@@ -267,12 +273,6 @@ def build_config(args, *, source_config=None, model_role=None):
     )
     if config.indexer_config is not None and (not config.indexer_config["enabled"]):
         raise ValueError("DSA enabled=false is inference/reference only")
-    if args.target_layer_ids:
-        config.composable_config["context"]["target_layer_ids"] = [
-            int(value) for value in args.target_layer_ids.split(",")
-        ]
-    config.validate_recipe()
-    config.composable_config = normalize_training_recipe(config.composable_config)
     return config
 
 
@@ -326,9 +326,6 @@ def initialize(session):
         raise ValueError("supervision_mode=all is currently EAGLE3-only")
     if draft.backbone_schedule == "autoregressive":
         args.complete_blocks = True
-    draft.config.composable_config = normalize_training_recipe(
-        draft.config.composable_config
-    )
     args.require_target_last_hidden = True
     indexer = draft.config.indexer_config
     if indexer is not None and indexer["stage"] == "warmup":

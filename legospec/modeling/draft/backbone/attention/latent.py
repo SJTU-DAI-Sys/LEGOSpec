@@ -19,21 +19,6 @@ from legospec.modeling.draft.backbone.attention.base import (
 from legospec.modeling.draft.backbone.state import MLALayerState
 
 
-def _require_bool_config(value: object, field: str) -> bool:
-    if not isinstance(value, bool):
-        raise ValueError(f"DFlash {field} must be a boolean, got {value!r}")
-    return value
-
-
-def _resolve_mla_rope_interleaved(config: Qwen3Config) -> bool:
-    """Rotation convention from the standard MLA ``rope_interleave`` field."""
-
-    return _require_bool_config(
-        getattr(config, "rope_interleave", True),
-        "config.rope_interleave",
-    )
-
-
 def _rotate_half_interleaved(x: torch.Tensor) -> torch.Tensor:
     """Rotate consecutive pairs, the DeepSeek-style MLA RoPE convention."""
 
@@ -60,7 +45,7 @@ def apply_mla_rope(
 
 
 class MLAProjection(AttentionBase):
-    """Multi-head Latent Attention projections for DFlash-family drafts.
+    """Multi-head Latent Attention projections for LEGOSpec drafts.
 
     Standard MLA parameterization: an optional low-rank Q path, a shared
     compressed KV latent, and partial RoPE (interleaved or NeoX, from the
@@ -97,7 +82,11 @@ class MLAProjection(AttentionBase):
                     else 0.1 * mscale_all_dim * math.log(factor) + 1.0
                 )
                 self.scaling *= mscale * mscale
-        self.rope_interleaved = _resolve_mla_rope_interleaved(config)
+        self.rope_interleaved = getattr(config, "rope_interleave", True)
+        if not isinstance(self.rope_interleaved, bool):
+            raise ValueError(
+                f"config.rope_interleave must be a boolean, got {self.rope_interleaved!r}"
+            )
 
         hidden_size = int(config.hidden_size)
         bias = bool(config.attention_bias)

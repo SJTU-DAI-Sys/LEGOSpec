@@ -1,11 +1,12 @@
 """Packed execution must preserve the existing mathematical objective."""
 
 from copy import deepcopy
-from legospec.modeling.draft.loss_config import LATTICE_PROPOSAL_TYPES
 
 import pytest
 import torch
-from test_vocab_reuse import wrapper, OBJECTIVES
+from test_vocab_reuse import OBJECTIVES, wrapper
+
+from legospec.modeling.draft.recipe import LATTICE_PROPOSAL_TYPES
 from legospec.training.data.batch import prepare_layout
 
 
@@ -77,6 +78,7 @@ def test_packed_matches_padded(kind, proposal):
 @pytest.mark.parametrize("conv", [False, True])
 def test_shared_backbones(context, attention, access, conv):
     from torch import nn
+
     from legospec.modeling.draft import LegoSpecConfig, LegoSpecModel
     from legospec.training.execution.step import TrainingStep
 
@@ -101,9 +103,22 @@ def test_shared_backbones(context, attention, access, conv):
             linear_value_head_dim=4,
         ),
     }
-    layer = {"attention": {"family": "linear" if attention=="gdn" else "latent" if attention=="mla" else "dense", "variant":attention}}
-    if access!="linear":
-        layer["attention"]["access"]={"dense":"full","sliding_window":"swa","dsa":"dsa"}[access]
+    layer = {
+        "attention": {
+            "family": "linear"
+            if attention == "gdn"
+            else "latent"
+            if attention == "mla"
+            else "dense",
+            "variant": attention,
+        }
+    }
+    if access != "linear":
+        layer["attention"]["access"] = {
+            "dense": "full",
+            "sliding_window": "swa",
+            "dsa": "dsa",
+        }[access]
     if conv:
         layer["local_operator"] = dict(type="grouped_conv", kernel_size=2, group_size=4)
     recipe = dict(
@@ -111,7 +126,12 @@ def test_shared_backbones(context, attention, access, conv):
         backbone=dict(type="layer_stack", layers=[layer]),
         attention_configs={attention: profiles[attention]},
         access_configs={
-            {"dense":"full","sliding_window":"swa","dsa":"dsa","linear":"linear"}[access]: dict(window_size=8)
+            {
+                "dense": "full",
+                "sliding_window": "swa",
+                "dsa": "dsa",
+                "linear": "linear",
+            }[access]: dict(window_size=8)
             if access == "sliding_window"
             else dict(
                 num_query_heads=2,
@@ -126,7 +146,7 @@ def test_shared_backbones(context, attention, access, conv):
         proposal=dict(type="rnn", rank=4),
         objective=dict(type="soft_ce", loss_decay_gamma=4.0),
     )
-    if access=="linear":
+    if access == "linear":
         recipe["access_configs"] = {}
     cfg = LegoSpecConfig(
         composable_config=recipe,
@@ -181,11 +201,14 @@ def test_shared_backbones(context, attention, access, conv):
 @pytest.mark.parametrize("chunk", [0, 2])
 def test_eagle3_packing(mode, chunk):
     from test_composable_eagle3 import (
-        config,
-        components,
         batch,
+        components,
+        config,
+    )
+    from test_composable_eagle3 import (
         wrapper as eagle_wrapper,
     )
+
     from legospec.modeling.draft import LegoSpecModel
     from legospec.training.data.batch import prepare_sample_epoch_layout
 
@@ -219,8 +242,6 @@ def test_eagle3_packing(mode, chunk):
     for (n, p), (_, q) in zip(legacy.named_parameters(), packed.named_parameters()):
         if p.grad is not None:
             torch.testing.assert_close(p.grad, q.grad, rtol=1e-4, atol=2e-5, msg=n)
-
-
 
 
 @pytest.mark.parametrize(
@@ -265,7 +286,9 @@ def test_sequence_balanced_dpal_keeps_sample_owners(proposal, chunk):
     legacy.objective_chunk_blocks = chunk
     recipe = deepcopy(legacy.draft_model.config.composable_config)
     objective = (
-        recipe["objective"]["final"] if proposal in LATTICE_PROPOSAL_TYPES else recipe["objective"]
+        recipe["objective"]["final"]
+        if proposal in LATTICE_PROPOSAL_TYPES
+        else recipe["objective"]
     )
     objective["reduction"] = "sequence_anchor_mean"
     legacy.loss_branches = LossBranches(recipe)

@@ -1,26 +1,17 @@
 """EAGLE3 integration: upstream equations, supervision, objectives and decoding."""
 
-from copy import deepcopy
 import importlib.util
 import math
-from pathlib import Path
 import subprocess
 import sys
+from copy import deepcopy
+from pathlib import Path
 
 import pytest
 import torch
 from torch import nn
 from transformers import AutoModel, DynamicCache, Qwen3Config, Qwen3ForCausalLM
 
-from legospec.training.data.batch import prepare_sample_epoch_layout
-from legospec.training.data.batch import prepare_layout
-from legospec.modeling.draft.objective.base import position_weights
-from legospec.training.execution.step import TrainingStep
-from legospec.modeling.draft import LegoSpecConfig, LegoSpecModel, SharedOps
-from legospec.modeling.draft.backbone.autoregressive import (
-    AutoregressiveState,
-    training_mask,
-)
 from legospec.inference.generate import (
     TargetFeatures,
     generate,
@@ -28,8 +19,15 @@ from legospec.inference.generate import (
     request_seed,
     verify,
 )
+from legospec.modeling.draft import LegoSpecConfig, LegoSpecModel, SharedOps
+from legospec.modeling.draft.backbone.autoregressive import (
+    training_mask,
+)
+from legospec.modeling.draft.backbone.state import AutoregressiveState
 from legospec.modeling.draft.export import export_composable
-
+from legospec.modeling.draft.objective.base import position_weights
+from legospec.training.data.batch import prepare_layout, prepare_sample_epoch_layout
+from legospec.training.execution.step import TrainingStep
 
 ROOT = Path(__file__).resolve().parents[2]
 REFERENCE = ROOT / "tests/reference/eagle3"
@@ -769,6 +767,7 @@ def _ddp_worker(rank, init_file):
 
 def test_two_rank_ddp_matches_full_batch():
     import tempfile
+
     import torch.multiprocessing as mp
 
     (ROOT / "tmp_exp/artifacts/eagle3").mkdir(parents=True, exist_ok=True)

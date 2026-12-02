@@ -526,16 +526,6 @@ def parse_args(mode=None, argv=None):
         help="EAGLE3 loss starts: sampled anchors or every complete eligible block.",
     )
     tokens = sys.argv[1:] if argv is None else argv
-    removed = (
-        "--selector-loss-alpha",
-        "--selector-base-ce-alpha",
-        "--selector-warmup-ratio",
-        "--selector-ramp-ratio",
-    )
-    if any((token.split("=", 1)[0] in removed for token in tokens)):
-        parser.error(
-            "Selector loss CLI parameters were removed; configure objective.base/final.weight instead"
-        )
     args = parser.parse_args(tokens)
     if args.draft_intermediate_size is not None and args.draft_intermediate_size <= 0:
         parser.error("--draft-intermediate-size must be positive")

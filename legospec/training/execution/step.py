@@ -168,21 +168,8 @@ class TrainingStep(nn.Module):
         complete_blocks=False,
         supervision_mode="sampled",
         training_mode="legacy",
-        **kwargs,
     ):
         super().__init__()
-        removed = {
-            "selector_loss_alpha",
-            "selector_base_ce_alpha",
-            "selector_warmup_ratio",
-            "selector_ramp_ratio",
-        } & kwargs.keys()
-        if removed:
-            raise ValueError(
-                "Removed Selector loss arguments; configure objective.base/final.weight instead"
-            )
-        if kwargs:
-            raise TypeError("Unexpected TrainingStep arguments: " + ", ".join(kwargs))
         self.draft_model = draft_model
         self.lm_head = target_lm_head
         self.embed_tokens = target_embed_tokens
@@ -205,9 +192,7 @@ class TrainingStep(nn.Module):
         recipe = draft_model.config.composable_config
         self.loss_branches = LossBranches(recipe)
         draft_model.config.composable_config = self.loss_branches.recipe
-        self.indexer_recipe = getattr(
-            draft_model.config, "indexer_config", recipe.get("indexer")
-        )
+        self.indexer_recipe = draft_model.config.indexer_config
         self.lattice_enabled = self.loss_branches.has_base_final
 
     def forward(
@@ -222,18 +207,9 @@ class TrainingStep(nn.Module):
         collect_detailed_metrics=False,
         context_valid_mask=None,
         execution_plan=None,
-        **removed_loss_arguments,
     ):
         model = self.draft_model
-        autoregressive = (
-            getattr(model, "backbone_schedule", "parallel") == "autoregressive"
-        )
-        if removed_loss_arguments:
-            raise ValueError(
-                "Removed loss arguments: "
-                + ", ".join(removed_loss_arguments)
-                + "; configure objective.base/final.weight instead"
-            )
+        autoregressive = model.backbone_schedule == "autoregressive"
         # Teacher-free objectives do not acquire a teacher requirement just for
         # logging. Distribution acceptance diagnostics require available logits.
         acceptance_metrics = (
@@ -333,8 +309,6 @@ class TrainingStep(nn.Module):
         )
         index_aux = features.indexer_aux
         if self.indexer_recipe is not None and self.indexer_recipe["stage"] == "warmup":
-            if index_aux is None:
-                raise ValueError("Warmup must return indexer auxiliary terms")
             numerator, denominator = index_aux.numerator, index_aux.denominator
             if window_denominators is not None:
                 reference, _, global_index = window_denominators.to(numerator).unbind()

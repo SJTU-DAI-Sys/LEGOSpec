@@ -22,6 +22,8 @@ and attention layout that differs from the target.
 recipe with a convolution-equipped SWA–GQA backbone, Residual Corrector, and
 hierarchical supervision.
 
+![LEGOSpec overview](assets/e23894b5ec5b84f8f76d9b42c0eb1140.png)
+
 ## Install
 
 Use Linux, Python 3.11, and [uv](https://docs.astral.sh/uv/). GPU execution

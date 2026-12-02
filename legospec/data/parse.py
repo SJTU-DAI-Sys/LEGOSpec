@@ -40,7 +40,6 @@ class GeneralParser(Parser):
     def __init__(self, tokenizer: PreTrainedTokenizer, chat_template: ChatTemplate):
         super().__init__(tokenizer, chat_template)
         self.system_prompt = chat_template.system_prompt
-        self.user_message_separator = f"{chat_template.end_of_turn_token}"
         self.assistant_message_separator = f"{chat_template.assistant_header}"
         self.set_assistant_pattern(chat_template)
 
@@ -199,7 +198,6 @@ class GeneralParser(Parser):
 class HarmonyParser(Parser):
     def __init__(self, tokenizer: PreTrainedTokenizer, chat_template: ChatTemplate):
         super().__init__(tokenizer, chat_template)
-        self.reasoning_levels = ["low", "medium", "high"]
         self.default_reasoning_level = "low"
 
     def build_single_turn_prompt(

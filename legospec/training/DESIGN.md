@@ -2,7 +2,7 @@
 
 Training assembles models and data, schedules batches, obtains target features, computes gradients, updates parameters, logs results, and restores saved state.
 
-The entrypoint is `scripts/train/train.py`; `config.py` parses arguments, and `runtime/runner.py` coordinates the run using `runtime/setup.py`.
+The entrypoint is `scripts/train/train.py`; `config.py` parses arguments, and `runtime/runner.py` coordinates the run using `runtime/setup.py`. Setup applies target-layer overrides before constructing LegoSpecConfig, so the final recipe is validated once at that boundary. Internal execution uses the resolved model configuration and concrete window/streaming functions. Unknown CLI options and function arguments are rejected by argparse and Python signatures.
 
 ## Runtime
 

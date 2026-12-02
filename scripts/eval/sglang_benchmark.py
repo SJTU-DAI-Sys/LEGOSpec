@@ -162,7 +162,7 @@ def run_phase(
         tokenizer = AutoTokenizer.from_pretrained(options["model_path"])
         processor = None
         if options.get("enable_multimodal"):
-            from legospec.data.multimodal import load_image_processor
+            from legospec.data.dataset import load_image_processor
 
             processor = load_image_processor(options["model_path"])
         batches = request_batches(

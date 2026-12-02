@@ -4,13 +4,8 @@ from __future__ import annotations
 
 import torch
 import torch._dynamo as dynamo
-from packaging.version import Version
 from torch.nn.attention.flex_attention import create_block_mask, flex_attention
 from transformers.utils import is_torchdynamo_compiling
-
-from legospec.modeling.draft.backbone.attention.backends.torch_compat import (
-    patch_inductor_cutedsl_lowerings,
-)
 
 dynamo.config.recompile_limit = 64
 
@@ -20,22 +15,11 @@ TRITON_MASK_TILE = 128
 
 
 def flex_kernel_options(backend: str) -> dict:
-    """Translate the public backend name into version-safe kernel options."""
-
+    """Translate the public backend name into FlexAttention kernel options."""
     backend = str(backend).upper()
-    version = Version(torch.__version__.split("+", 1)[0])
-    if backend == "FLASH":
-        if version < Version("2.11"):
-            raise RuntimeError("FLASH FlexAttention training requires torch >= 2.11")
-        patch_inductor_cutedsl_lowerings()
-        return {"BACKEND": "FLASH"}
-    if backend == "TRITON":
-        return (
-            {"BACKEND": "TRITON"}
-            if version >= Version("2.11")
-            else {"FORCE_USE_FLEX_ATTENTION": True}
-        )
-    raise ValueError("FlexAttention backend must be TRITON or FLASH")
+    if backend not in ("FLASH", "TRITON"):
+        raise ValueError("FlexAttention backend must be TRITON or FLASH")
+    return {"BACKEND": backend}
 
 
 # Reference Implementation https://github.com/huggingface/transformers/blob/main/src/transformers/integrations/flex_attention.py
@@ -138,8 +122,6 @@ def create_flex_block_mask(
     """Create a BlockMask with one backend policy for every algorithm."""
 
     backend = str(backend).upper()
-    # Validate the backend and apply the FLASH compatibility patch through the
-    # same path used to construct attention kernel options.
     flex_kernel_options(backend)
     # Torch 2.13 Inductor cannot lower data-dependent sparse block counts for
     # packed masks. Build BlockMask eagerly; attention kernels stay compiled.

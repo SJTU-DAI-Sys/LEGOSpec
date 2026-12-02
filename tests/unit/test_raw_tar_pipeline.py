@@ -1,6 +1,7 @@
 """Raw-tar durable commits, recovery and cache contract."""
 
 import hashlib
+import io
 import json
 from contextlib import nullcontext
 from types import SimpleNamespace
@@ -15,6 +16,7 @@ from legospec.data.hidden_cache import (
     StreamTarSink,
     finalize,
     load_hidden_cache_manifest,
+    load_raw,
 )
 from legospec.data.hidden_capture import metadata
 from legospec.data.hidden_dataset import (
@@ -41,7 +43,6 @@ def args(resume=False):
 
 def sample(index):
     return dict(
-        schema_version=2,
         sample_index=index,
         input_ids=torch.arange(3),
         attention_mask=torch.ones(3, dtype=torch.long),
@@ -70,7 +71,6 @@ def test_stream_commit_resume_and_manifest_roundtrip(tmp_path, audit_workers):
         identity,
         dict(
             save_mode="regen_full",
-            sample_index_version=1,
             target_model="fixture",
             num_hidden_layers=1,
             hidden_size=4,
@@ -89,8 +89,6 @@ def test_stream_commit_resume_and_manifest_roundtrip(tmp_path, audit_workers):
     checked = load_hidden_cache_manifest(
         tmp_path,
         target_model="fixture",
-        num_hidden_layers=1,
-        hidden_size=4,
         required_layer_ids={0},
         max_length=3,
     )
@@ -143,17 +141,60 @@ def test_async_commit_errors_reach_finish(tmp_path, monkeypatch):
     assert not (tmp_path / "manifest.json").exists()
 
 
-@pytest.mark.parametrize("format", ["tar-v2", "tar-indexed-v2", "safetensors-v3"])
-def test_removed_cache_formats_fail_at_boundary(tmp_path, format):
+def test_missing_hidden_layers_fail_at_boundary(tmp_path):
     (tmp_path / "manifest.json").write_text(
-        json.dumps({"schema_version": 2, "cache_format": format})
+        json.dumps(
+            {
+                "target_model": "fixture",
+                "max_length": 3,
+                "final_norm_layer_id": 1,
+                "stored_hidden_layer_ids": [1],
+                "shards": [],
+            }
+        )
     )
-    with pytest.raises(HiddenCacheError, match="Only tar-raw-v1"):
+    with pytest.raises(HiddenCacheError, match=r"missing required hidden layers \[0\]"):
         load_hidden_cache_manifest(
             tmp_path,
             target_model="fixture",
-            num_hidden_layers=1,
-            hidden_size=4,
-            required_layer_ids={0},
+            required_layer_ids={0, 1},
             max_length=3,
         )
+
+
+def test_raw_short_read_cannot_become_zero_filled_training_data():
+    encoded = RawSample(sample(0))
+    data = encoded.header + b"".join(bytes(part) for part in encoded.parts)
+    with pytest.raises(ValueError, match="Truncated raw tensor"):
+        load_raw(io.BytesIO(data[:-1]), 0, len(data))
+
+
+def test_hidden_cache_rejects_wrong_target_before_reading_shards(tmp_path):
+    (tmp_path / "manifest.json").write_text(json.dumps({"target_model": "other"}))
+    with pytest.raises(HiddenCacheError, match="does not match training target"):
+        load_hidden_cache_manifest(
+            tmp_path, target_model="fixture", required_layer_ids={0}, max_length=3
+        )
+
+
+@pytest.mark.parametrize("corruption", ["broadcast_mask", "nonfinite_hidden"])
+def test_hidden_dataset_retains_semantic_checks(tmp_path, monkeypatch, corruption):
+    dataset = RegenFullDataset(
+        tmp_path,
+        {"final_norm_layer_id": 0, "hidden_size": 4, "shards": []},
+        required_layer_ids={0},
+        max_length=3,
+    )
+    payload = sample(0)
+    if corruption == "broadcast_mask":
+        payload["loss_mask"] = torch.ones(1)
+        message = "token and mask shapes do not match"
+    else:
+        payload["hidden_states"][0][0, 0] = float("nan")
+        message = "contains NaN or Inf"
+    monkeypatch.setattr(dataset, "_load_payload", lambda _: payload)
+    try:
+        with pytest.raises(HiddenCacheError, match=message):
+            dataset[0]
+    finally:
+        dataset.close()

@@ -29,26 +29,13 @@ def _image_row(processor, conversation, images, template, max_length, **kwargs):
     return row
 
 
-def _pixel_batch(processor, examples, template, max_length):
-    result = _text_batch(None, examples["conversations"], template, max_length)
-    result["pixel_values"] = [
-        torch.tensor([[0.125, -0.25]], dtype=torch.float32)
-        for _ in examples["conversations"]
-    ]
-    result["image_grid_thw"] = [
-        torch.tensor([[1, 2, 2]]) for _ in examples["conversations"]
-    ]
-    return result
-
-
-@pytest.mark.parametrize("mode", ["text", "multimodal", "vlm"])
+@pytest.mark.parametrize("mode", ["text", "multimodal"])
 @pytest.mark.parametrize("num_proc", [1, 2])
 def test_compact_arrow_cache_roundtrip_and_training_layout(
     tmp_path, monkeypatch, mode, num_proc
 ):
     monkeypatch.setattr(data_module, "preprocess_conversations", _text_batch)
     monkeypatch.setattr(data_module, "preprocess_image_dialogue", _image_row)
-    monkeypatch.setattr(data_module, "preprocess_vlm_conversations", _pixel_batch)
     raw = Dataset.from_dict(
         {
             "conversations": [
@@ -67,9 +54,8 @@ def test_compact_arrow_cache_roundtrip_and_training_layout(
         "cache_dir": str(tmp_path / "processed"),
         "cache_key": "fixture",
         "multimodal": mode == "multimodal",
-        "is_vlm": mode == "vlm",
         "processor": object(),
-        "capture_errors": mode != "vlm",
+        "capture_errors": True,
     }
     dataset = data_module.build_training_dataset(**kwargs)
     assert len(dataset) == 2
@@ -109,13 +95,7 @@ def test_compact_arrow_cache_roundtrip_and_training_layout(
         if mode == "multimodal":
             assert row["vision"]["prompt_ids"].tolist() == [248077, 10, 11]
             assert row["vision"]["image_paths"] == [["a.jpg"], ["b.jpg"]][index]
-        if mode == "vlm":
-            torch.testing.assert_close(
-                row["pixel_values"], torch.tensor([[0.125, -0.25]])
-            )
-            torch.testing.assert_close(row["image_grid_thw"], torch.tensor([[1, 2, 2]]))
-        if mode != "vlm":
-            assert row["preprocessing_error"] == ""
+        assert row["preprocessing_error"] == ""
 
     collator = data_module.DataCollatorWithPadding(pad_to_length=48)
     actual = collator([dataset[i] for i in range(2)])
@@ -143,7 +123,6 @@ def test_compact_arrow_cache_roundtrip_and_training_layout(
     for name in [
         "preprocess_conversations",
         "preprocess_image_dialogue",
-        "preprocess_vlm_conversations",
     ]:
         monkeypatch.setattr(data_module, name, unexpected_preprocessing)
     cached = data_module.build_training_dataset(**kwargs)

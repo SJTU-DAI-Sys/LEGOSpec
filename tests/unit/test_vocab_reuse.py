@@ -1,25 +1,23 @@
 from copy import deepcopy
 from unittest.mock import patch
 
-from legospec.modeling.draft.loss_config import LATTICE_PROPOSAL_TYPES
-
 import pytest
 import torch
 import torch.nn.functional as F
 from torch import nn
 
-from legospec.training.data.batch import prepare_layout
+from legospec.modeling.draft import LegoSpecConfig, LegoSpecModel
+from legospec.modeling.draft.contracts import ProposalOutput
 from legospec.modeling.draft.objective import build_objective
 from legospec.modeling.draft.objective.base import Supervision
 from legospec.modeling.draft.objective.vocab import (
     VocabCache,
     project_teacher_rows,
 )
-from legospec.training.execution.step import TrainingStep
-from legospec.modeling.draft import LegoSpecConfig, LegoSpecModel
-from legospec.modeling.draft.contracts import ProposalOutput
+from legospec.modeling.draft.recipe import LATTICE_PROPOSAL_TYPES
 from legospec.modeling.target.components import FlattenedLMHead
-
+from legospec.training.data.batch import prepare_layout
+from legospec.training.execution.step import TrainingStep
 
 TOKEN_TYPES = ("hard_ce", "soft_ce", "forward_kl", "tv", "l1", "nla", "lk_alpha")
 OBJECTIVES = TOKEN_TYPES + (
@@ -157,7 +155,9 @@ def wrapper(kind, proposal="parallel"):
     if proposal in LATTICE_PROPOSAL_TYPES:
         prop["top_k"] = 3
         objective = dict(
-            type="corrector_losses" if proposal == "residual_corrector" else "selector_losses",
+            type="corrector_losses"
+            if proposal == "residual_corrector"
+            else "selector_losses",
             loss_decay_gamma=objective["loss_decay_gamma"],
             base=dict(type="hard_ce", weight=0.1),
             final={
@@ -168,7 +168,10 @@ def wrapper(kind, proposal="parallel"):
     recipe = dict(
         context=dict(type="concat_projection", target_layer_ids=[0, 1]),
         backbone=dict(
-            type="layer_stack", layers=[{'attention': {'family': 'dense', 'variant': 'gqa', 'access': 'full'}}]
+            type="layer_stack",
+            layers=[
+                {"attention": {"family": "dense", "variant": "gqa", "access": "full"}}
+            ],
         ),
         proposal=prop,
         objective=objective,

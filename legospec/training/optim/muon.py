@@ -178,8 +178,6 @@ class ShardedMuon(torch.optim.Optimizer):
         self.world = dist.get_world_size(process_group) if dist.is_initialized() else 1
         self.matrices_per_rank = matrices_per_rank
         self.params = self.param_groups[0]["params"]
-        if len(self.params) != len(self.layouts):
-            raise ValueError("Muon parameter/layout count mismatch")
         for p, layout in zip(self.params, self.layouts, strict=True):
             if len(layout.spec.shape) != 2 or len(layout.shards) != self.world:
                 raise ValueError(f"Invalid Muon matrix layout: {layout.spec.name}")

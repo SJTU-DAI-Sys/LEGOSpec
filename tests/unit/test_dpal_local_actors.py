@@ -2,12 +2,13 @@
 
 import pytest
 import torch
+from test_dpal_renyi import fixture
+
+from legospec.modeling.draft.contracts import ProposalOutput
 from legospec.modeling.draft.objective import build_objective
 from legospec.modeling.draft.objective.base import Supervision
-from legospec.modeling.draft.objective.dpal import dpal_credit
-from legospec.modeling.draft.contracts import ProposalOutput
-from legospec.modeling.draft.loss_config import normalize_objective
-from test_dpal_renyi import fixture
+from legospec.modeling.draft.objective.block import dpal_credit
+from legospec.modeling.draft.recipe import normalize_objective
 
 
 @pytest.mark.parametrize("kind", ["forward_kl", "tv"])

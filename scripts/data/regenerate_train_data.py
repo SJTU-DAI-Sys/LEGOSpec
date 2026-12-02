@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate assistant turns in standard FlashMTP conversation JSONL."""
+"""Regenerate assistant turns in standard LEGOSpec conversation JSONL."""
 
 from __future__ import annotations
 

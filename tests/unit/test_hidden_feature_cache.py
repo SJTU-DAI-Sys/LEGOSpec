@@ -30,7 +30,6 @@ def payload(separate=True, length=3):
     if separate:
         hidden[35] = raw
     return dict(
-        schema_version=2,
         sample_index=0,
         input_ids=torch.arange(length),
         attention_mask=torch.ones(length, dtype=torch.long),

@@ -26,13 +26,13 @@ def main():
     args = parser.parse_args()
     args.multimodal = args.multimodal or bool(args.image)
     options = engine_options(args, speculative=args.mode == "speculative")
-    from transformers import AutoTokenizer
     import sglang as sgl
+    from transformers import AutoTokenizer
 
     tokenizer = AutoTokenizer.from_pretrained(args.target_model)
     processor = None
     if args.multimodal:
-        from legospec.data.multimodal import load_image_processor
+        from legospec.data.dataset import load_image_processor
 
         processor = load_image_processor(args.target_model)
     ids = render_messages(

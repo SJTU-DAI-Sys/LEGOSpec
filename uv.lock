@@ -1252,7 +1252,6 @@ train = [
     { name = "psutil" },
     { name = "pydantic" },
     { name = "pyyaml" },
-    { name = "qwen-vl-utils" },
     { name = "rich" },
     { name = "sglang" },
     { name = "sglang-kernel" },
@@ -1292,7 +1291,6 @@ requires-dist = [
     { name = "psutil", marker = "extra == 'train'" },
     { name = "pydantic", marker = "extra == 'train'" },
     { name = "pyyaml", marker = "extra == 'train'", specifier = ">=6.0" },
-    { name = "qwen-vl-utils", marker = "extra == 'train'", specifier = "==0.0.11" },
     { name = "rich", marker = "extra == 'train'" },
     { name = "safetensors" },
     { name = "sglang", marker = "extra == 'sglang'", url = "https://github.com/SJTU-DAI-Sys/LEGOSpec/releases/download/sglang-0.5.21-dflux.1/sglang-0.5.21%2Bdflux.1-py3-none-any.whl" },
@@ -2766,21 +2764,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/75/5c/67c4a0d54cbb8d4d05af73132d620d1900a193b33e0d5ea6a25829b941d2/quack_kernels-0.6.4.tar.gz", hash = "sha256:8bf08a0e1a85aecc892ce84f4b6ed7abb6a44ec7c68b83040abe174bc8c2b936", size = 845485, upload-time = "2026-08-07T23:25:31.94Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/28/f5/36ec7e075e90bd92bdf30fee0606f189348c2bbb0af6aebaf7382927c622/quack_kernels-0.6.4-py3-none-any.whl", hash = "sha256:e77c5d1f1299b0b38487fe8737df6c6975daa16bca7f7eb883bd1a74d09e7e78", size = 728458, upload-time = "2026-08-07T23:25:30.549Z" },
-]
-
-[[package]]
-name = "qwen-vl-utils"
-version = "0.0.11"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "av" },
-    { name = "packaging" },
-    { name = "pillow" },
-    { name = "requests" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/42/9f/1229a40ebd49f689a0252144126f3865f31bb4151e942cf781a2936f0c4d/qwen_vl_utils-0.0.11.tar.gz", hash = "sha256:083ba1e5cfa5002165b1e3bddd4d6d26d1d6d34473884033ef12ae3fe8496cd5", size = 7924, upload-time = "2025-04-21T10:38:47.461Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/0a/c2/ad7f93e1eea4ea0aefd1cc6fbe7a7095fd2f03a4d8fe2c3707e612b0866e/qwen_vl_utils-0.0.11-py3-none-any.whl", hash = "sha256:7fd5287ac04d6c1f01b93bf053b0be236a35149e414c9e864e3cc5bf2fe8cb7b", size = 7584, upload-time = "2025-04-21T10:38:45.595Z" },
 ]
 
 [[package]]

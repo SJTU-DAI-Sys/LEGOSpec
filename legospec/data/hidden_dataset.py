@@ -16,7 +16,6 @@ from torch.utils.data import Dataset
 
 from legospec.data.hidden_cache import (
     HiddenCacheError,
-    _validate_sample_metadata,
     load_raw,
     sha256_file,
 )
@@ -30,7 +29,6 @@ def sample_metadata_has_valid_anchor(
     complete_blocks: bool = False,
 ) -> bool:
     """Evaluate anchor eligibility using only the lightweight cache index."""
-    _validate_sample_metadata(metadata)
     block_size = int(block_size)
     effective_length = min(int(metadata["sequence_length"]), int(max_length))
     if effective_length < block_size:
@@ -218,11 +216,9 @@ class RegenFullDataset(Dataset):
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         payload = self._load_payload(index)
-        input_ids = torch.as_tensor(payload.get("input_ids"))[: self.max_length]
-        attention_mask = torch.as_tensor(payload.get("attention_mask"))[
-            : self.max_length
-        ]
-        loss_mask = torch.as_tensor(payload.get("loss_mask"))[: self.max_length]
+        input_ids = payload["input_ids"][: self.max_length]
+        attention_mask = payload["attention_mask"][: self.max_length]
+        loss_mask = payload["loss_mask"][: self.max_length]
         length = input_ids.numel()
         if input_ids.ndim != 1 or length == 0:
             raise HiddenCacheError("cached input_ids must be a non-empty vector")
@@ -231,24 +227,20 @@ class RegenFullDataset(Dataset):
             or loss_mask.shape != input_ids.shape
         ):
             raise HiddenCacheError("cached token and mask shapes do not match")
-        raw_hidden = payload.get("hidden_states")
-        if not isinstance(raw_hidden, dict):
-            raise HiddenCacheError("cached hidden_states must be a dictionary")
-        hidden_states = {int(key): value for (key, value) in raw_hidden.items()}
-        final_hidden = payload.get("final_hidden_state")
-        if self._final_norm is None:
-            if not isinstance(final_hidden, torch.Tensor):
-                raise HiddenCacheError("cached final_hidden_state is missing")
-            final_hidden = final_hidden[: self.max_length]
+        hidden_states = payload["hidden_states"]
+        final_hidden = (
+            payload["final_hidden_state"][: self.max_length]
+            if self._final_norm is None
+            else None
+        )
         selected = {}
         layer_ids = self.required_layer_ids | (
             {self.final_layer_id} if self._final_norm is not None else set()
         )
         for layer_id in sorted(layer_ids):
-            value = hidden_states.get(layer_id)
-            if not isinstance(value, torch.Tensor):
+            if layer_id not in hidden_states:
                 raise HiddenCacheError(f"cached layer {layer_id} is missing")
-            value = value[: self.max_length]
+            value = hidden_states[layer_id][: self.max_length]
             if (
                 value.ndim != 2
                 or value.shape[0] != length
@@ -291,12 +283,8 @@ class RegenFullCollator:
         return torch.cat((tensor, tensor.new_zeros(shape)), dim=1)
 
     def __call__(self, features: list[dict[str, Any]]) -> dict[str, Any]:
-        if not features:
-            raise HiddenCacheError("cannot collate an empty regen_full batch")
         seq_len = max((item["input_ids"].numel() for item in features))
         if self.pad_to_length is not None:
-            if seq_len > self.pad_to_length:
-                raise HiddenCacheError("cached sequence exceeds fixed padding length")
             seq_len = self.pad_to_length
 
         def pad_vectors(key: str, padding_value: int) -> torch.Tensor:
@@ -354,8 +342,7 @@ def validate_audit(root, manifest, audit_path, required_layers):
     root = Path(root).resolve()
     audit = json.loads(Path(audit_path).read_text())
     if (
-        audit.get("version") != 1
-        or audit.get("complete") is not True
+        audit.get("complete") is not True
         or audit.get("root") != str(root)
         or audit.get("manifest_sha256") != sha256_file(root / "manifest.json")
         or audit.get("manifest_content_sha256")
@@ -462,7 +449,6 @@ def audit_hidden_cache(root, audit_path, *, workers=1):
             raise ValueError(f"Cache changed during finite audit: {name}")
         shards[name] = dict(identity, sha256=digest)
     value = dict(
-        version=1,
         complete=True,
         root=str(root),
         manifest_sha256=sha256_file(root / "manifest.json"),

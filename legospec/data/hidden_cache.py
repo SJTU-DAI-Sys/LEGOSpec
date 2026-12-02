@@ -65,7 +65,6 @@ class RawSample:
             offset += len(value)
         header = json.dumps(
             {
-                "version": 1,
                 "sample_index": payload["sample_index"],
                 "tensors": descriptors,
             },
@@ -99,11 +98,8 @@ def load_raw(
     if not 0 < length <= min(1024 * 1024, size - 16):
         raise ValueError("Invalid raw tensor header length")
     info = json.loads(handle.read(length))
-    if info.get("version") != 1:
-        raise ValueError("Unsupported raw tensor member version")
     data_start = (16 + length + 63) // 64 * 64
     output = {
-        "schema_version": 2,
         "sample_index": info["sample_index"],
         "hidden_states": {},
     }
@@ -154,10 +150,8 @@ def load_raw(
             value = torch.frombuffer(data, dtype=dtype).reshape(read_shape)
         if layer is not None:
             output["hidden_states"][layer] = value
-        elif name in ("input_ids", "attention_mask", "loss_mask", "final_hidden_state"):
-            output[name] = value
         else:
-            raise ValueError("Unknown raw tensor field")
+            output[name] = value
     required = {"input_ids", "attention_mask", "loss_mask"}
     if (
         not required.issubset(names)
@@ -332,7 +326,6 @@ class StreamTarSink:
         if writer is None:
             return
         meta = {
-            "schema_version": 2,
             "kind": "final_rank",
             "rank": self.rank,
             "sequence": self.sequence,
@@ -401,8 +394,6 @@ def finalize(root, identity, metadata, count, metrics):
     )
     manifest = {
         **metadata,
-        "schema_version": 2,
-        "cache_format": "tar-raw-v1",
         "logical_order": "source_index",
         "complete": True,
         "input_identity": identity,
@@ -451,172 +442,43 @@ def persist_cache(root, metrics):
 
 
 METADATA_MEMBER = "_metadata.json"
-REGEN_FULL_SCHEMA_VERSION = 2
-SAMPLE_INDEX_VERSION = 1
 
 
 class HiddenCacheError(ValueError):
     """Raised when a regen_full cache cannot safely be used for training."""
 
 
-def _same_model(expected: str, actual: str) -> bool:
-    expected_path = Path(expected)
-    actual_path = Path(actual)
-    if expected_path.exists() and actual_path.exists():
-        return expected_path.resolve() == actual_path.resolve()
-    return expected.rstrip("/\\") == actual.rstrip("/\\")
-
-
 def load_hidden_cache_manifest(
     root: str | Path,
     *,
     target_model: str,
-    num_hidden_layers: int,
-    hidden_size: int,
     required_layer_ids: set[int],
     max_length: int,
     verify_checksums: bool = True,
 ) -> dict[str, Any]:
     root = Path(root)
-    manifest_path = root / "manifest.json"
-    if not manifest_path.is_file():
-        raise HiddenCacheError(f"regen_full manifest does not exist: {manifest_path}")
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise HiddenCacheError(f"cannot read regen_full manifest: {exc}") from exc
-    if (
-        manifest.get("cache_format") != "tar-raw-v1"
-        or manifest.get("schema_version") != 2
-    ):
-        raise HiddenCacheError("Only tar-raw-v1 hidden caches are supported")
-    if manifest.get("save_mode") != "regen_full" or not manifest.get("complete"):
-        raise HiddenCacheError("regen_full cache is not marked complete")
-    if manifest.get("sample_index_version") != SAMPLE_INDEX_VERSION:
+    manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
+    if Path(manifest["target_model"]).resolve() != Path(target_model).resolve():
         raise HiddenCacheError(
-            "regen_full cache has no lightweight sample index; regenerate the cache with the current capture_hidden_states.py"
+            f"regen_full target model does not match training target: cache={manifest['target_model']!r}, training={target_model!r}"
         )
-    if not _same_model(target_model, str(manifest.get("target_model", ""))):
+    if max_length > manifest["max_length"]:
         raise HiddenCacheError(
-            f"regen_full target model does not match training target: cache={manifest.get('target_model')!r}, training={target_model!r}"
+            f"training max_length={max_length} exceeds cache max_length={manifest['max_length']}"
         )
-    if int(manifest.get("num_hidden_layers", -1)) != int(num_hidden_layers):
-        raise HiddenCacheError("regen_full target layer count does not match training")
-    if int(manifest.get("hidden_size", -1)) != int(hidden_size):
-        raise HiddenCacheError("regen_full hidden size does not match training")
-    if int(max_length) > int(manifest.get("max_length", -1)):
-        raise HiddenCacheError(
-            f"training max_length={max_length} exceeds cache max_length={manifest.get('max_length')}"
-        )
-    final_layer_id = int(manifest.get("final_norm_layer_id", -1))
-    if final_layer_id != int(num_hidden_layers) - 1:
-        raise HiddenCacheError("regen_full final-norm layer ID is invalid")
-    stored_layer_ids = {
-        int(value) for value in manifest.get("stored_hidden_layer_ids", [])
-    }
-    missing_layer_ids = sorted(set(required_layer_ids) - stored_layer_ids)
-    if (
-        manifest.get("recompute_gemma4_final_norm")
-        and final_layer_id not in stored_layer_ids
-    ):
-        missing_layer_ids = sorted(set(missing_layer_ids) | {final_layer_id})
+    needed_layer_ids = set(required_layer_ids)
+    if manifest.get("recompute_gemma4_final_norm"):
+        needed_layer_ids.add(manifest["final_norm_layer_id"])
+    missing_layer_ids = sorted(
+        needed_layer_ids - set(manifest["stored_hidden_layer_ids"])
+    )
     if missing_layer_ids:
-        needed_layer_ids = sorted(set(required_layer_ids) | set(missing_layer_ids))
         raise HiddenCacheError(
-            f"regen_full is missing required hidden layers {missing_layer_ids}; regenerate with --target-layer-ids {','.join(map(str, needed_layer_ids))}"
+            f"regen_full is missing required hidden layers {missing_layer_ids}; regenerate with --target-layer-ids {','.join(map(str, sorted(needed_layer_ids)))}"
         )
-    shards = manifest.get("shards")
-    if not isinstance(shards, list) or not shards:
-        raise HiddenCacheError("regen_full manifest contains no shards")
-    expected_start = 0
-    counted = 0
-    for shard in shards:
-        if not isinstance(shard, dict):
-            raise HiddenCacheError("regen_full shard entry must be an object")
-        path = root / str(shard.get("path", ""))
-        if not path.is_file():
-            raise HiddenCacheError(f"regen_full shard does not exist: {path}")
-        start = int(shard.get("success_start", -1))
-        end = int(shard.get("success_end", -1))
-        count = int(shard.get("sample_count", -1))
-        if start != expected_start or end != start + count - 1 or count <= 0:
-            raise HiddenCacheError(f"regen_full shard range is invalid: {path}")
-        source_indices = shard.get("source_indices", [])
-        if len(source_indices) != count:
-            raise HiddenCacheError(
-                f"regen_full shard source index count is invalid: {path}"
-            )
-        sample_metadata = shard.get("sample_metadata", [])
-        if len(sample_metadata) != count:
-            raise HiddenCacheError(
-                f"regen_full shard sample metadata count is invalid: {path}"
-            )
-        for value in sample_metadata:
-            _validate_sample_metadata(value, path)
-        names = shard.get("member_names", [])
-        ranges = shard.get("member_ranges", [])
-        if len(names) != count or len(ranges) != count or len(set(names)) != count:
-            raise HiddenCacheError(f"invalid indexed tar members: {path}")
-        previous_end = 0
-        file_size = path.stat().st_size
-        for name, span, source in zip(names, ranges, source_indices):
-            extension = "bin"
-            if (
-                name != f"samples/{int(source):012d}.{extension}"
-                or not isinstance(span, list)
-                or len(span) != 2
-            ):
-                raise HiddenCacheError(f"invalid indexed tar entry: {path}")
-            (offset, size) = span
-            if (
-                not all((isinstance(v, int) for v in span))
-                or offset % 512
-                or offset < previous_end
-                or (size <= 0)
-                or (offset + size > file_size)
-            ):
-                raise HiddenCacheError(f"invalid indexed tar byte range: {path}")
-            previous_end = offset + size
-        if verify_checksums and sha256_file(path) != shard.get("sha256"):
-            raise HiddenCacheError(f"regen_full shard checksum mismatch: {path}")
-        expected_start = end + 1
-        counted += count
-    if counted != int(manifest.get("successful_samples", -1)):
-        raise HiddenCacheError("regen_full successful sample count is inconsistent")
-    indices = [i for shard in shards for i in shard["source_indices"]]
-    if len(set(indices)) != len(indices):
-        raise HiddenCacheError("regen_full contains duplicate source indices")
+    if verify_checksums:
+        for shard in manifest["shards"]:
+            path = root / shard["path"]
+            if sha256_file(path) != shard["sha256"]:
+                raise HiddenCacheError(f"regen_full shard checksum mismatch: {path}")
     return manifest
-
-
-def _validate_sample_metadata(value: Any, path: Path | None = None) -> None:
-    location = f" in {path}" if path is not None else ""
-    if not isinstance(value, dict):
-        raise HiddenCacheError(
-            f"regen_full sample metadata must be an object{location}"
-        )
-    length = value.get("sequence_length")
-    count = value.get("supervised_token_count")
-    runs = value.get("loss_mask_runs")
-    if not isinstance(length, int) or length <= 0:
-        raise HiddenCacheError(f"invalid indexed sequence length{location}")
-    if not isinstance(count, int) or count < 0 or count > length:
-        raise HiddenCacheError(f"invalid indexed supervision count{location}")
-    if not isinstance(runs, list):
-        raise HiddenCacheError(f"invalid indexed loss-mask runs{location}")
-    previous_end = 0
-    observed_count = 0
-    for run in runs:
-        if (
-            not isinstance(run, list)
-            or len(run) != 2
-            or (not all((isinstance(item, int) for item in run)))
-        ):
-            raise HiddenCacheError(f"invalid indexed loss-mask run{location}")
-        (start, end) = run
-        if start < previous_end or start < 0 or end <= start or (end > length):
-            raise HiddenCacheError(f"invalid indexed loss-mask range{location}")
-        observed_count += end - start
-        previous_end = end
-    if observed_count != count:
-        raise HiddenCacheError(f"indexed supervision count mismatch{location}")

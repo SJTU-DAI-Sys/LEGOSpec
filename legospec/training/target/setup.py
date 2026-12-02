@@ -161,6 +161,5 @@ def resolve_tokenizer_and_components(
         if getattr(draft, "backbone_schedule", "parallel") == "autoregressive":
             continue
         draft.mask_token_id = mask_token_id
-        draft.mask_embedding_mode = "vocab_row"
         getattr(draft.config, draft.method_config_key)["mask_token_id"] = mask_token_id
     return (tokenizer, components, mask_token_id)

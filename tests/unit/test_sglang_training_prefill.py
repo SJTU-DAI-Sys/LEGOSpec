@@ -56,3 +56,76 @@ def test_sglang_prefill_trims_suffix_and_preserves_causal_positions(return_logit
         )
     else:
         assert output.logits is None
+
+
+@pytest.mark.parametrize("gpu_id", [0, 3, 7])
+def test_native_capture_binds_multimodal_processor_to_runner_gpu(monkeypatch, gpu_id):
+    pytest.importorskip("sglang")
+    from unittest.mock import Mock
+
+    from sglang.srt.managers import mm_schedule, multimodal_processor, tokenizer_manager
+
+    from legospec.modeling.target.sglang_backend import capture
+
+    monkeypatch.setenv("MASTER_PORT", "29762")
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: gpu_id)
+    monkeypatch.setattr(capture, "get_tp_group", lambda: None)
+    monkeypatch.setattr(capture.dist, "get_world_size", lambda group: 1)
+    monkeypatch.setattr(capture.dist, "get_rank", lambda group: 0)
+    monkeypatch.setattr(
+        capture,
+        "ServerArgs",
+        lambda **kwargs: SimpleNamespace(**({"base_gpu_id": 0} | kwargs)),
+    )
+    model_config = SimpleNamespace(is_multimodal=True, hf_config=SimpleNamespace())
+    monkeypatch.setattr(
+        capture,
+        "ModelConfig",
+        SimpleNamespace(from_server_args=lambda args: model_config),
+    )
+    monkeypatch.setattr(capture, "publish", Mock())
+    monkeypatch.setattr(capture, "SpawnRanks", SimpleNamespace)
+    monkeypatch.setattr(capture, "initialize_target_parallel", Mock())
+    monkeypatch.setattr(capture.bootstrap, "init_layer_runtime", Mock())
+    monkeypatch.setattr(
+        capture,
+        "ModelRunner",
+        lambda **kwargs: SimpleNamespace(
+            **kwargs,
+            model=torch.nn.Linear(1, 1),
+            device="cpu",
+            req_to_token_pool=object(),
+            token_to_kv_pool_allocator=object(),
+            alloc_memory_pool=Mock(),
+            init_attention_backends=Mock(),
+            init_cuda_graphs=Mock(),
+        ),
+    )
+    monkeypatch.setattr(capture, "FutureMap", SimpleNamespace)
+    monkeypatch.setattr(capture, "CacheInitParams", SimpleNamespace)
+    monkeypatch.setattr(capture, "RadixCache", lambda params: params)
+    monkeypatch.setattr(capture, "get_schedule", lambda: SimpleNamespace(page_size=1))
+    monkeypatch.setattr(multimodal_processor, "import_processors", Mock())
+    monkeypatch.setattr(
+        multimodal_processor,
+        "get_mm_processor",
+        lambda config, args, *unused, **kwargs: SimpleNamespace(
+            device=f"cuda:{args.base_gpu_id}"
+        ),
+    )
+    monkeypatch.setattr(tokenizer_manager, "get_processor_wrapper", lambda: None)
+    monkeypatch.setattr(mm_schedule, "init_mm_embedding_cache", Mock())
+
+    engine = capture.NativeCapture(
+        "test-target",
+        capture_layer_ids=[0],
+        hidden_size=1,
+        adapter=SimpleNamespace(install_capture=Mock()),
+        multimodal=True,
+    )
+    try:
+        assert engine.runner.gpu_id == gpu_id
+        assert engine.runner.server_args.base_gpu_id == gpu_id
+        assert engine.mm_processor.device == f"cuda:{gpu_id}"
+    finally:
+        engine.mm_loop.close()

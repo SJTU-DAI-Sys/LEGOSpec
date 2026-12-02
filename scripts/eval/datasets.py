@@ -274,7 +274,7 @@ def load_records(
                 raise ValueError("turns must be a nonempty list of nonempty strings")
             record = {"turns": turns}
         if "image" in row:
-            from legospec.data.multimodal import image_paths
+            from legospec.data.dataset import image_paths
 
             record["image"] = image_paths(row["image"])
         record["id"] = str(row.get("id", row.get("question_id", index)))

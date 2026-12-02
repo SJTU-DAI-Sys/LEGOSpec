@@ -42,12 +42,10 @@ from legospec.data import (
 )
 from legospec.data.dataset import (
     DataCollatorWithPadding,
-    VlmDataCollatorWithPadding,
+    load_image_processor,
     load_training_json,
 )
-from legospec.data.multimodal import load_image_processor
 from legospec.distributed import get_dp_group, get_draft_sp_group, get_sp_ulysses_group
-from legospec.modeling.config_utils import load_text_model_config
 from legospec.training.target.setup import required_hidden_layer_ids
 
 
@@ -263,33 +261,18 @@ def build_validation_loader(args, tokenizer):
 
 
 def build_hidden_cache_dataloader(args, tokenizer, *, required_layer_ids: set[int]):
-    target_config = load_text_model_config(
-        args.target_model_path, trust_remote_code=args.trust_remote_code
-    )
     verify = bool(getattr(args, "verify_hidden_cache_checksums", False)) and (
         not dist.is_initialized() or dist.get_rank() == 0
     )
     manifest = load_hidden_cache_manifest(
         args.train_hidden_states_path,
         target_model=args.target_model_path,
-        num_hidden_layers=int(target_config.num_hidden_layers),
-        hidden_size=int(target_config.hidden_size),
         required_layer_ids=required_layer_ids,
         max_length=int(args.max_length),
         verify_checksums=verify,
     )
     if dist.is_initialized():
         dist.barrier()
-        if not verify:
-            manifest = load_hidden_cache_manifest(
-                args.train_hidden_states_path,
-                target_model=args.target_model_path,
-                num_hidden_layers=int(target_config.num_hidden_layers),
-                hidden_size=int(target_config.hidden_size),
-                required_layer_ids=required_layer_ids,
-                max_length=int(args.max_length),
-                verify_checksums=False,
-            )
     dataset = RegenFullDataset(
         args.train_hidden_states_path,
         manifest,
@@ -459,7 +442,6 @@ def prepare_dp_dataloaders(
     process_group: Optional[dist.ProcessGroup] = None,
     pin_memory: Optional[bool] = False,
     shuffle: Optional[bool] = False,
-    is_vlm: Optional[bool] = False,
     prefetch_factor: Optional[int] = 2,
     pad_to_length: Optional[int] = None,
     **dataloader_kwargs,
@@ -474,7 +456,6 @@ def prepare_dp_dataloaders(
         process_group: The process group for distributed training.
         pin_memory: Whether to pin memory for data loading.
         shuffle: Whether to shuffle the dataset.
-        is_vlm: Whether the dataset is a vision-language model dataset.
         **dataloader_kwargs: Additional keyword arguments for the DataLoader.
 
     Returns:
@@ -485,11 +466,6 @@ def prepare_dp_dataloaders(
     sampler = DistributedSampler(
         dataset, num_replicas=world_size, rank=rank, shuffle=shuffle
     )
-    if is_vlm:
-        datacollator_cls = VlmDataCollatorWithPadding
-    else:
-        datacollator_cls = DataCollatorWithPadding
-
     if num_workers == 0:
         prefetch_factor = None
 
@@ -500,14 +476,10 @@ def prepare_dp_dataloaders(
         num_workers=num_workers,
         pin_memory=pin_memory,
         prefetch_factor=prefetch_factor,
-        collate_fn=(
-            datacollator_cls(
-                pad_to_length=pad_to_length,
-                sp_degree=dist.get_world_size(get_draft_sp_group()),
-                ulysses_degree=dist.get_world_size(get_sp_ulysses_group()),
-            )
-            if datacollator_cls is DataCollatorWithPadding
-            else datacollator_cls()
+        collate_fn=DataCollatorWithPadding(
+            pad_to_length=pad_to_length,
+            sp_degree=dist.get_world_size(get_draft_sp_group()),
+            ulysses_degree=dist.get_world_size(get_sp_ulysses_group()),
         ),
         drop_last=True,
         **dataloader_kwargs,
@@ -517,8 +489,6 @@ def prepare_dp_dataloaders(
 
 class ShardAwareDistributedSampler(Sampler[int]):
     """Shuffle shards and their members; keep each shard grouped for locality."""
-
-    ORDER_VERSION = 2
 
     def __init__(
         self,

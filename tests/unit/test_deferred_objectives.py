@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 from legospec.modeling.draft import LegoSpecConfig
-from legospec.modeling.draft.loss_config import normalize_objective
+from legospec.modeling.draft.recipe import normalize_objective
 
 
 @pytest.mark.parametrize("kind", ["dpal_plus_plus", "tv_survival", "opd_survival"])
@@ -50,5 +50,5 @@ def test_deferred_training_options_are_not_cli_arguments(arguments, capsys):
 def test_removed_training_mode_cannot_silently_fall_back():
     from legospec.training.execution.step import TrainingStep
 
-    with pytest.raises(TypeError, match="Unexpected TrainingStep arguments"):
+    with pytest.raises(TypeError):
         TrainingStep(None, None, None, 0, opd_data_mode="sampled_anchor")

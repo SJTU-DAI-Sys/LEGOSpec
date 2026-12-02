@@ -146,7 +146,6 @@ class RNNMarkovHead(VanillaMarkovHead):
     def __init__(self, *, vocab_size: int, markov_rank: int, hidden_size: int):
         super().__init__(vocab_size=vocab_size, markov_rank=markov_rank)
         self.markov_head_type = "rnn"
-        self.state_size = markov_rank
         self.joint_proj = nn.Linear(2 * markov_rank + hidden_size, 3 * markov_rank)
 
     def teacher_forcing_latents(self, token_ids, hidden_states):

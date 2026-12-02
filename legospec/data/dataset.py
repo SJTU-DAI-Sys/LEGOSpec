@@ -22,7 +22,6 @@
 
 
 import os
-import re
 import warnings
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Union
@@ -31,20 +30,11 @@ import torch
 from datasets import Dataset, Features, Value, load_dataset
 from datasets import Dataset as HFDataset
 from datasets import List as DatasetList
-from transformers import ImageProcessingMixin, PreTrainedTokenizer
+from PIL import Image
+from transformers import PreTrainedTokenizer, ProcessorMixin
 
-from legospec.data.multimodal import image_paths, preprocess_image_dialogue
 from legospec.data.parse import GeneralParser, HarmonyParser, ThinkingParser
 from legospec.data.template import TEMPLATE_REGISTRY, ChatTemplate
-
-try:
-    from qwen_vl_utils import process_vision_info
-
-    HAS_QWEN_VL_UTILS = True
-except ImportError:
-    HAS_QWEN_VL_UTILS = False
-    process_vision_info = None
-
 
 # define a type called conversation
 Conversation = List[Dict[str, str]]
@@ -55,60 +45,163 @@ Conversation = List[Dict[str, str]]
 # ==============================
 
 
-def _apply_loss_mask_from_chat_template(
-    text: str,
-    offsets: torch.Tensor,
-    chat_template: ChatTemplate,
-) -> torch.Tensor:
-    """
-    Apply loss mask to identify assistant response spans using chat template.
+def image_paths(value):
+    """Normalize the scalar and list forms used by regenerated JSONL."""
+    if value is None:
+        return []
+    paths = [value] if isinstance(value, str) else value
+    if not isinstance(paths, list) or any(
+        not isinstance(path, str) or not Path(path).is_absolute() for path in paths
+    ):
+        raise ValueError("image must contain absolute local paths")
+    return paths
 
-    Args:
-        text: The formatted conversation text.
-        offsets: Token offset mapping from tokenizer.
-        chat_template: The chat template to use for identifying assistant spans.
 
-    Returns:
-        A tensor indicating which tokens should contribute to the loss (1) or not (0).
-    """
-    loss_mask = torch.zeros(len(offsets), dtype=torch.long)
+def bind_image_messages(conversation, images):
+    """Bind ordered local images to user markers and retain assistant reasoning."""
+    paths = iter(images)
+    messages = []
+    used = 0
+    for turn in conversation:
+        role, content = turn["role"], turn["content"]
+        message = {"role": role, "content": content}
+        if role == "user" and "<image>" in content:
+            blocks = []
+            for index, text in enumerate(content.split("<image>")):
+                if index:
+                    path = next(paths, None)
+                    if path is None:
+                        raise ValueError("More user image markers than image paths")
+                    used += 1
+                    blocks.append({"type": "image", "image": path})
+                if text:
+                    blocks.append({"type": "text", "text": text})
+            message["content"] = blocks
+        if role == "assistant":
+            reasoning = turn.get("reasoning_content")
+            if reasoning is None:
+                reasoning = turn.get("thinking")
+            if reasoning is not None:
+                message["reasoning_content"] = reasoning
+        messages.append(message)
+    if used != len(images):
+        raise ValueError("Fewer user image markers than image paths")
 
-    user_message_separator = (
-        f"{chat_template.end_of_turn_token}{chat_template.user_header}"
+    return messages
+
+
+def preprocess_image_dialogue(
+    processor,
+    conversation,
+    images,
+    template,
+    max_length,
+    *,
+    train_only_last_turn=False,
+    reasoning_effort: str | None = None,
+):
+    """Use the target template and processor's image sizing without storing pixels."""
+    if not conversation:
+        raise ValueError("Image dialogue has no messages")
+    tokenizer = processor.tokenizer
+    images = image_paths(images)
+    image_token = processor.image_token_id
+    messages = bind_image_messages(conversation, images)
+    if template.system_prompt and conversation[0]["role"] != "system":
+        messages.insert(0, {"role": "system", "content": template.system_prompt})
+
+    options = {"enable_thinking": template.enable_thinking, "preserve_thinking": True}
+    if reasoning_effort is None:
+        reasoning_effort = template.reasoning_effort
+    if reasoning_effort is not None:
+        options["reasoning_effort"] = reasoning_effort
+
+    def render(turns, *, generate=False):
+        return tokenizer.apply_chat_template(
+            turns,
+            chat_template=processor.chat_template,
+            tokenize=False,
+            add_generation_prompt=generate,
+            **options,
+        )
+
+    text = render(messages)
+    spans = []
+    for index, turn in enumerate(messages):
+        if turn["role"] != "assistant":
+            continue
+        prompt = render(messages[:index], generate=True)
+        completed = render(messages[: index + 1])
+        if not (
+            completed.startswith(prompt)
+            and text.startswith(completed)
+            and completed.endswith(template.end_of_turn_token)
+        ):
+            raise ValueError(
+                "Target template does not preserve assistant turn boundaries"
+            )
+        spans.append((len(prompt), len(completed.rstrip("\n"))))
+    if not spans:
+        raise ValueError("Image dialogue has no assistant turn to supervise")
+    if train_only_last_turn:
+        spans = spans[-1:]
+
+    encoded = tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)
+    prompt_ids = encoded["input_ids"]
+    if prompt_ids.count(image_token) != len(images):
+        raise ValueError("Rendered vision placeholders do not match image paths")
+    image_sizes = []
+    for path in images:
+        with Image.open(path) as image:
+            image_sizes.append((image.height, image.width))
+    image_token_counts = (
+        processor._get_num_multimodal_tokens(image_sizes=image_sizes).num_image_tokens
+        if image_sizes
+        else ()
     )
-    assistant_message_separator = (
-        f"{chat_template.end_of_turn_token}{chat_template.assistant_header}"
+    counts = iter(image_token_counts)
+    ids, mask = [], []
+    for token, (start, end) in zip(prompt_ids, encoded["offset_mapping"], strict=True):
+        if token == image_token:
+            count = next(counts)
+            ids.extend([token] * count)
+            mask.extend([0] * count)
+        else:
+            ids.append(token)
+            mask.append(int(any(end > left and start < right for left, right in spans)))
+    if len(ids) > max_length:
+        raise ValueError(
+            f"Expanded multimodal dialogue has {len(ids)} tokens (limit {max_length})"
+        )
+    return {
+        "input_ids": torch.tensor([ids], dtype=torch.long),
+        "attention_mask": torch.ones((1, len(ids)), dtype=torch.long),
+        "loss_mask": torch.tensor([mask], dtype=torch.long),
+        "vision": {"image_paths": images, "prompt_ids": prompt_ids},
+    }
+
+
+def load_image_processor(model_path, *, trust_remote_code=False, cache_dir=None):
+    """Load a target processor supporting image-token size inference."""
+    from transformers import AutoProcessor
+
+    processor = AutoProcessor.from_pretrained(
+        model_path,
+        trust_remote_code=trust_remote_code,
+        cache_dir=cache_dir,
     )
-
-    # Find spans of assistant responses using regex
-    assistant_pattern = (
-        re.escape(assistant_message_separator)
-        + r"(.*?)(?="
-        + re.escape(user_message_separator)
-        + "|$)"
-    )
-
-    matches_found = 0
-
-    for match in re.finditer(assistant_pattern, text, re.DOTALL):
-        matches_found += 1
-        # Assistant response text span (excluding assistant_header itself)
-        assistant_start_char = match.start(1)
-        assistant_end_char = match.end(1)
-
-        # Mark tokens overlapping with assistant response
-        for idx, (token_start, token_end) in enumerate(offsets):
-            # Token is part of the assistant response span
-            if token_end <= assistant_start_char:
-                continue  # token before assistant text
-            if token_start > assistant_end_char:
-                continue  # token after assistant text
-            loss_mask[idx] = 1
-
-    if matches_found == 0:
-        print("WARNING: No assistant response spans found in the conversation text.")
-
-    return loss_mask
+    if not all(
+        hasattr(processor, item)
+        for item in (
+            "image_token_id",
+            "_get_num_multimodal_tokens",
+            "chat_template",
+        )
+    ):
+        raise ValueError(
+            "Multimodal training requires a processor with native image-token sizing"
+        )
+    return processor
 
 
 # Copied from https://github.com/SafeAILab/EAGLE/blob/main/eagle/traineagle3/cnets.py
@@ -173,122 +266,6 @@ def preprocess_conversations(
     return results
 
 
-def preprocess_vlm_conversations(
-    processor: ImageProcessingMixin,
-    examples: List[Conversation],
-    chat_template: ChatTemplate,
-    max_length: int = 2048,
-) -> Dict[str, List[torch.Tensor]]:
-    """
-    Preprocess a batch of ShareGPT style conversations.
-
-    Args:
-        processor: The image processor to use for processing images.
-        examples: A list of examples, where each example is a dictionary containing:
-            - image: The image in the conversation.
-            - conversations: A list of conversations, where each conversation is a list of messages.
-        chat_template: The chat template to use for formatting the conversations.
-        max_length: The maximum length of the tokenized input.
-
-    Returns:
-        A dictionary containing:
-            - input_ids: List of tokenized input IDs.
-            - loss_mask: List of loss masks indicating which tokens should contribute to the loss.
-            - attention_mask: List of attention masks.
-            - pixel_values: List of pixel values for images in the examples.
-            - image_grid_thw: List of image grid tensors.
-    """
-    system_prompt = chat_template.system_prompt
-
-    # prepare result
-    results = {
-        "input_ids": [],
-        "loss_mask": [],
-        "attention_mask": [],
-        "pixel_values": [],
-        "image_grid_thw": [],
-    }
-
-    # Note: currently, we assume that each example has only one image
-    for i, image in enumerate(examples["image"]):
-        source = examples["conversations"][i]
-        messages = [{"role": "system", "content": system_prompt}]
-        if not source:
-            # if the source is None, skip it
-            continue
-
-        if source[0]["role"] != "user":
-            # if the first message is not from user, skip it
-            source = source[1:]
-
-        convroles = ["user", "assistant"]
-        for j, sentence in enumerate(source):
-            role = sentence["role"]
-            assert role == convroles[j % 2], f"unexpected role {role}"
-            if role == "user":
-                # if the message is from user and has image, process the image
-                messages.append(
-                    {
-                        "role": role,
-                        "content": [
-                            {
-                                "type": "image",
-                                "image": image,
-                            },
-                            {"type": "text", "text": sentence["content"]},
-                        ],
-                    }
-                )
-            else:
-                messages.append({"role": role, "content": sentence["content"]})
-
-        conversation = processor.apply_chat_template(
-            messages,
-            tokenize=False,
-            add_generation_prompt=False,
-        )
-        # get vision infor use qwen_vl_utils
-        if not HAS_QWEN_VL_UTILS:
-            raise ImportError(
-                "qwen_vl_utils is required for VLM preprocessing but is not installed. "
-                "Please install it to use VLM features."
-            )
-        image_inputs, video_inputs = process_vision_info(messages)
-        assert image_inputs is not None, "image_inputs must not be None"
-
-        encoding = processor(
-            text=[conversation],
-            images=image_inputs,
-            videos=video_inputs,
-            max_length=max_length,
-            truncation=True,
-            return_tensors="pt",
-            return_offsets_mapping=True,
-            add_special_tokens=False,
-        )
-        input_ids = encoding.input_ids[0]
-        offsets = encoding.offset_mapping[0]
-        pixel_values = encoding.pixel_values
-        image_grid_thw = encoding.image_grid_thw[0]
-
-        # get conversation with image info for loss mask generation
-        decoded_conversation = processor.tokenizer.decode(
-            encoding.input_ids[0], skip_special_tokens=False
-        )
-
-        # Apply loss mask
-        loss_mask = _apply_loss_mask_from_chat_template(
-            decoded_conversation, offsets, chat_template
-        )
-
-        results["input_ids"].append(input_ids[None, :])
-        results["loss_mask"].append(loss_mask[None, :])
-        results["attention_mask"].append(torch.ones_like(loss_mask)[None, :])
-        results["pixel_values"].append(pixel_values)
-        results["image_grid_thw"].append(image_grid_thw[None, :])
-    return results
-
-
 def build_training_dataset(
     dataset: HFDataset,
     tokenizer: PreTrainedTokenizer,
@@ -298,8 +275,7 @@ def build_training_dataset(
     num_proc: Optional[int] = 8,
     cache_dir: Optional[str] = None,
     cache_key: Optional[str] = None,
-    is_vlm: Optional[bool] = False,
-    processor: Optional[ImageProcessingMixin] = None,
+    processor: Optional[ProcessorMixin] = None,
     is_preformatted: Optional[bool] = False,
     train_only_last_turn: Optional[bool] = False,
     capture_errors: bool = False,
@@ -320,7 +296,6 @@ def build_training_dataset(
         num_proc: The number of processes to use for multiprocessing.
         cache_dir: The directory to use for caching the processed dataset.
         cache_key: The key to use for caching the processed dataset.
-        is_vlm: Whether the dataset is for VLM models.
         processor: The image processor to use for processing images.
         is_preformatted: Whether the dataset contains preformatted text of the conversation
                         (e.g. includes system prompt, user and assistant start and end tokens)
@@ -339,7 +314,7 @@ def build_training_dataset(
     Returns:
         The processed HF dataset.
     """
-    if is_vlm or multimodal:
+    if multimodal:
         assert processor is not None, "image preprocessing requires a target processor"
 
     # Validate chat_template requirement
@@ -379,14 +354,7 @@ def build_training_dataset(
                 )
             ]
             return {name: [sample[name] for sample in samples] for name in samples[0]}
-        if is_vlm:
-            processed = preprocess_vlm_conversations(
-                processor,
-                examples,
-                template,
-                max_length,
-            )
-        elif is_preformatted:
+        if is_preformatted:
             # Handle pre-formatted text (should be in "text" column)
             if "text" not in examples:
                 raise ValueError(
@@ -419,13 +387,6 @@ def build_training_dataset(
                 **examples,
             )
 
-        if is_vlm:
-            for name, dtype in (
-                ("input_ids", torch.int32),
-                ("loss_mask", torch.bool),
-                ("attention_mask", torch.bool),
-            ):
-                processed[name] = [value.to(dtype) for value in processed[name]]
         return processed
 
     # Process dataset only once
@@ -450,7 +411,7 @@ def build_training_dataset(
         os.environ["TOKENIZERS_PARALLELISM"] = "false"
 
     # adjust batch size based on dataset type
-    if is_vlm or multimodal:
+    if multimodal:
         batch_size = (
             200  # reduce batch size for VLM datasets to avoid PyArrow offset overflow
         )
@@ -459,22 +420,21 @@ def build_training_dataset(
     map_function = preprocess_function
     map_kwargs = {}
     # Fix on-disk types instead of relying on Arrow's per-batch inference.
-    if not is_vlm or multimodal:
-        features = {
-            "input_ids": DatasetList(DatasetList(Value("int32"))),
-            "loss_mask": DatasetList(DatasetList(Value("bool"))),
-            "attention_mask": DatasetList(DatasetList(Value("bool"))),
+    features = {
+        "input_ids": DatasetList(DatasetList(Value("int32"))),
+        "loss_mask": DatasetList(DatasetList(Value("bool"))),
+        "attention_mask": DatasetList(DatasetList(Value("bool"))),
+    }
+    if multimodal:
+        features["vision"] = {
+            "image_paths": DatasetList(Value("string")),
+            "prompt_ids": DatasetList(Value("int32")),
         }
-        if multimodal:
-            features["vision"] = {
-                "image_paths": DatasetList(Value("string")),
-                "prompt_ids": DatasetList(Value("int32")),
-            }
-        if capture_errors:
-            features.update(
-                source_index=Value("int64"), preprocessing_error=Value("string")
-            )
-        map_kwargs["features"] = Features(features)
+    if capture_errors:
+        features.update(
+            source_index=Value("int64"), preprocessing_error=Value("string")
+        )
+    map_kwargs["features"] = Features(features)
     if capture_errors:
 
         def preprocess_with_errors(examples, indices):
@@ -768,105 +728,6 @@ class DataCollatorWithPadding:
                         for item in features
                     ]
                 )
-            batch["target"] = torch.cat(
-                [self.paddingtensor(item["target"], max_length) for item in features]
-            )
-        return batch
-
-
-class VlmDataCollatorWithPadding:
-    """
-    Datacollator that will dynamically pad the inputs for batching.
-    """
-
-    def paddingtensor(self, intensors: torch.Tensor, N: int) -> torch.Tensor:
-        """
-        Pad to the longest sequence in the batch.
-
-        Args:
-            intensors: (B, n, S)
-            N: the length to pad to, N >= n
-
-        Returns:
-            outtensors: (B, N, S)
-        """
-        B, n, S = intensors.shape
-        padding_tensor = torch.zeros(B, N - n, S, dtype=intensors.dtype)
-        outtensors = torch.cat((intensors, padding_tensor), dim=1)
-        return outtensors
-
-    def paddingtensor2D(self, intensors: torch.Tensor, N: int) -> torch.Tensor:
-        """
-        Pad 2D tensor to the longest sequence in the batch.
-
-        Args:
-            intensors: (B, n)
-            N: the length to pad to, N >= n
-
-        Returns:
-            outtensors: (B, N)
-        """
-        B, n = intensors.shape
-        padding_tensor = torch.zeros(B, N - n, dtype=intensors.dtype)
-        outtensors = torch.cat((intensors, padding_tensor), dim=1)
-        return outtensors
-
-    def __call__(self, features: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """
-        Collate a batch of features.
-
-        Args:
-            features: A list of features, where each feature is a dictionary containing:
-                - input_ids: torch.Tensor of shape (n,)
-                - attention_mask: torch.Tensor of shape (n,)
-                - loss_mask: torch.Tensor of shape (n,)
-                - pixel_values: torch.Tensor of shape (grid_t * grid_h * grid_w, channel * temporal_patch_size * patch_size * patch_size)
-                - image_grid_thw: torch.Tensor of shape (3,)
-
-        Returns:
-            A dictionary containing:
-                - input_ids: torch.Tensor of shape (B, N)
-                - attention_mask: torch.Tensor of shape (B, N)
-                - loss_mask: torch.Tensor of shape (B, N)
-        """
-        max_length = max(item["input_ids"].shape[1] for item in features)
-        batch_input_ids = torch.cat(
-            [self.paddingtensor2D(item["input_ids"], max_length) for item in features]
-        )
-        batch_attention_mask = torch.cat(
-            [
-                self.paddingtensor2D(item["attention_mask"], max_length)
-                for item in features
-            ]
-        )
-        batch_loss_mask = torch.cat(
-            [self.paddingtensor2D(item["loss_mask"], max_length) for item in features]
-        )
-        batch_pixel_values = torch.cat(
-            [item["pixel_values"] for item in features], dim=0
-        )
-        batch_image_grid_thw = torch.cat(
-            [item["image_grid_thw"] for item in features], dim=0
-        )
-        batch = {
-            "input_ids": batch_input_ids,
-            "attention_mask": batch_attention_mask,
-            "loss_mask": batch_loss_mask,
-            "pixel_values": batch_pixel_values,
-            "image_grid_thw": batch_image_grid_thw,
-            "hidden_state": None,
-            "target": None,
-        }
-        if all("hidden_state" in item for item in features):
-            assert all("target" in item for item in features), (
-                "target is required when hidden_state is provided"
-            )
-            batch["hidden_state"] = torch.cat(
-                [
-                    self.paddingtensor(item["hidden_state"], max_length)
-                    for item in features
-                ]
-            )
             batch["target"] = torch.cat(
                 [self.paddingtensor(item["target"], max_length) for item in features]
             )

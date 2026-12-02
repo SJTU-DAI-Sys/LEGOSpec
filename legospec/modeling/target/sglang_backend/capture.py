@@ -44,6 +44,7 @@ class NativeCapture:
         self.layer_ids = list(capture_layer_ids)
         self.hidden_size = hidden_size
         self.adapter = adapter
+        gpu_id = torch.cuda.current_device()
         options = dict(backend_kwargs)
         if multimodal:
             options["enable_multimodal"] = True
@@ -54,6 +55,7 @@ class NativeCapture:
         )
         options.setdefault("mem_fraction_static", 0.4)
         options.update(
+            base_gpu_id=gpu_id,
             disable_custom_all_reduce=True,
             enforce_disable_flashinfer_allreduce_fusion=True,
             disable_cuda_graph=True,
@@ -70,7 +72,6 @@ class NativeCapture:
             download_dir=cache_dir,
             **options,
         )
-        gpu_id = torch.cuda.current_device()
         port = int(os.environ["MASTER_PORT"])
         publish(
             server_args,

@@ -1,4 +1,4 @@
-"""Helpers for loading text-model configs used by DLite training."""
+"""Helpers for loading text-model configs used by LEGOSpec training."""
 
 from __future__ import annotations
 
@@ -63,14 +63,14 @@ def load_target_model_config(
 def _qwen35_text_dict_to_qwen3_config(
     outer_config: dict[str, Any],
 ) -> Qwen3Config:
-    """Convert Qwen3.5 target metadata to the dense Qwen3 DLite backbone."""
+    """Convert Qwen3.5 target metadata to the dense Qwen3 LEGOSpec backbone."""
     text_config = outer_config.get("text_config")
     if not isinstance(text_config, dict):
         raise ValueError("Qwen3.5 config is missing the required text_config object.")
 
     # Dense Qwen3.5 checkpoints expose ``intermediate_size``.  MoE variants do
     # not have a single dense FFN width, so use the shared expert width for the
-    # dense DLite draft (and fall back to an individual routed expert width).
+    # dense LEGOSpec draft (and fall back to an individual routed expert width).
     # This choice affects only the trainable draft backbone; the target keeps
     # its native MoE configuration inside SGLang.
     intermediate_size = text_config.get("intermediate_size")
@@ -96,7 +96,7 @@ def _qwen35_text_dict_to_qwen3_config(
         )
     if missing_field_names:
         raise ValueError(
-            "Qwen3.5 text_config is missing required DLite fields: "
+            "Qwen3.5 text_config is missing required LEGOSpec fields: "
             + ", ".join(missing_field_names)
         )
 
@@ -138,7 +138,6 @@ def _qwen35_text_dict_to_qwen3_config(
 
     config = Qwen3Config(**kwargs)
     config.target_source_model_type = str(outer_config.get("model_type", "qwen3_5"))
-    config.dlite_target_architectures = list(outer_config.get("architectures", []))
     return config
 
 
@@ -148,7 +147,7 @@ def load_text_model_config(
     cache_dir: str | None = None,
     trust_remote_code: bool = False,
 ) -> PretrainedConfig:
-    """Load target text metadata, normalizing Qwen3.5 for the DLite draft."""
+    """Load target text metadata, normalizing Qwen3.5 for the LEGOSpec draft."""
     raw_config = get_pretrained_config_dict(
         pretrained_model_name_or_path,
         cache_dir=cache_dir,

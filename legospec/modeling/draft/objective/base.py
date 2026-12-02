@@ -6,9 +6,9 @@ from typing import Optional
 import torch
 from torch import nn
 
-from legospec.modeling.draft.loss_config import normalize_objective
 from legospec.modeling.draft.objective.outputs import ObjectiveOutput, RatioTerms
 from legospec.modeling.draft.objective.vocab import VocabCache
+from legospec.modeling.draft.recipe import normalize_objective
 
 
 @dataclass

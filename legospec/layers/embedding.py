@@ -50,9 +50,6 @@ class VocabParallelEmbedding(nn.Module):
 
         # deal with the case where the embedding is not divisible by the TP size
         self.num_embeddings_per_shard = math.ceil(num_embeddings / self.tp_size)
-        self.padded_num_embeddings = (
-            self.num_embeddings_per_shard * self.tp_size - self.num_embeddings
-        )
         self.vocab_start_index = self.tp_rank * self.num_embeddings_per_shard
         self.vocab_end_index = min(
             self.vocab_start_index + self.num_embeddings_per_shard,

@@ -1,8 +1,11 @@
-from legospec.modeling.draft.objective.block import DPACEObjective, E2ETVObjective
+from legospec.modeling.draft.objective.block import (
+    DPACEObjective,
+    DPALRenyiObjective,
+    E2ETVObjective,
+)
 from legospec.modeling.draft.objective.composition import (
     WeightedSumObjective,
 )
-from legospec.modeling.draft.objective.dpal import DPALRenyiObjective
 from legospec.modeling.draft.objective.token import (
     ForwardKLObjective,
     HardCEObjective,

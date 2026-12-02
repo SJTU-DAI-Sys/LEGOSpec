@@ -15,7 +15,7 @@ from pathlib import Path
 import torch
 from torch.utils.data import DataLoader, Dataset, DistributedSampler
 
-from legospec.modeling.draft.loss_config import LATTICE_PROPOSAL_TYPES
+from legospec.modeling.draft.recipe import LATTICE_PROPOSAL_TYPES
 from legospec.training.data.batch import (
     layout_from_anchors,
     prepare_sample_epoch_layout,
@@ -244,7 +244,9 @@ class WindowPlanner:
             and args.train_hidden_states_path
             and not hasattr(self.dataset, "training_metadata")
         ):
-            raise ValueError("Offline async planning requires metadata-only dataset access")
+            raise ValueError(
+                "Offline async planning requires metadata-only dataset access"
+            )
         self.committed = 0
         if state is not None:
             self.committed = int(state["committed"])
@@ -295,9 +297,14 @@ class WindowPlanner:
         valid = torch.as_tensor(data["attention_mask"]).reshape(1, -1).bool()
         length = int(valid.sum())
         autoregressive = (
-            self.config.composable_config["backbone"].get("schedule") == "autoregressive"
+            self.config.composable_config["backbone"].get("schedule")
+            == "autoregressive"
         )
-        mode = getattr(self.args, "supervision_mode", "sampled") if autoregressive else "sampled"
+        mode = (
+            getattr(self.args, "supervision_mode", "sampled")
+            if autoregressive
+            else "sampled"
+        )
         count = self.args.num_anchors
         layout = prepare_sample_epoch_layout(
             ids,

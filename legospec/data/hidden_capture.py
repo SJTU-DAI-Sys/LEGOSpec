@@ -245,7 +245,6 @@ class Pipeline:
             if compact:
                 hidden = {key: value.clone() for (key, value) in hidden.items()}
             payload = {
-                "schema_version": 2,
                 "sample_index": record["source_index"],
                 "input_ids": record["input_ids"].reshape(-1).clone(),
                 "attention_mask": record["attention_mask"].reshape(-1).clone(),
@@ -333,8 +332,7 @@ def run_generation(args, metrics):
 
     from legospec.args import SGLangBackendArgs
     from legospec.data import build_training_dataset
-    from legospec.data.dataset import load_training_json
-    from legospec.data.multimodal import load_image_processor
+    from legospec.data.dataset import load_image_processor, load_training_json
     from legospec.distributed import destroy_distributed, get_dp_group, init_distributed
     from legospec.modeling.config_utils import load_text_model_config
     from legospec.modeling.target import get_training_target_model
@@ -587,7 +585,6 @@ def run_generation(args, metrics):
         dist.barrier(group=cpu_group)
         run_metadata = {
             "save_mode": "regen_full",
-            "sample_index_version": 1,
             "target_model": args.target_model_path,
             "target_backend": args.target_model_backend,
             "chat_template": args.chat_template,

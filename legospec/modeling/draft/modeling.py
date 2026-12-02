@@ -6,13 +6,12 @@ from types import SimpleNamespace
 import torch
 from transformers.models.qwen3.modeling_qwen3 import Qwen3PreTrainedModel
 
-from legospec.modeling.draft.backbone import build_backbone
+from legospec.modeling.draft.backbone import Backbone
 from legospec.modeling.draft.backbone.autoregressive import (
-    AutoregressiveState,
     extend_autoregressive,
     rollout_autoregressive,
 )
-from legospec.modeling.draft.backbone.state import DraftState
+from legospec.modeling.draft.backbone.state import AutoregressiveState, DraftState
 from legospec.modeling.draft.configuration import LegoSpecConfig
 from legospec.modeling.draft.context import build_context
 from legospec.modeling.draft.contracts import (
@@ -40,7 +39,7 @@ class LegoSpecModel(Qwen3PreTrainedModel):
         self.mask_token_id = recipe.get("mask_token_id")
         execution = config.runtime_config()
         self.context = build_context(execution)
-        self.backbone = build_backbone(execution)
+        self.backbone = Backbone(execution)
         self.proposal = build_proposal(execution)
         self.post_init()
         for module in self.modules():

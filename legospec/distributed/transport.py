@@ -63,7 +63,7 @@ def build_node_routes(
 
 @dataclass(frozen=True)
 class TargetFeatureSpec:
-    """Fixed full-context schema for DFlash-family training."""
+    """Fixed full-context schema for LEGOSpec training."""
 
     batch_size: int
     max_length: int
@@ -78,7 +78,7 @@ class TargetFeatureSpec:
 
 @dataclass
 class TargetFeaturePacket:
-    """DFlash-family features; never contains full-vocabulary logits."""
+    """Target features for draft training; never contains full-vocabulary logits."""
 
     input_ids: torch.Tensor
     loss_mask: torch.Tensor
@@ -154,12 +154,6 @@ class NodePacketTransport:
             raise ValueError("rank is not a member of its node bridge group")
         self.stream = torch.cuda.Stream(priority=-1)
 
-    def _producer_rank(self, producer: int) -> int:
-        return self.topology.node_target_leader_ranks[producer]
-
-    def _draft_rank(self, draft: int) -> int:
-        return self.topology.node_draft_ranks[draft]
-
     def send(
         self,
         packet: TargetFeaturePacket,
@@ -183,7 +177,7 @@ class NodePacketTransport:
             for route in self.routes:
                 if route.producer != producer:
                     continue
-                peer = self._draft_rank(route.draft)
+                peer = self.topology.node_draft_ranks[route.draft]
                 packet_header = torch.tensor(
                     [batch_id, phase_id, schema_id], dtype=torch.long, device="cuda"
                 )
@@ -222,7 +216,7 @@ class NodePacketTransport:
             for route in self.routes:
                 if route.draft != draft:
                     continue
-                peer = self._producer_rank(route.producer)
+                peer = self.topology.node_target_leader_ranks[route.producer]
                 packet_header = torch.empty((3,), dtype=torch.long, device="cuda")
                 packet_headers.append(packet_header)
                 ops.append(

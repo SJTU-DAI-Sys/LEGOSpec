@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Inspect and convert prompt datasets to FlashMTP regeneration JSONL.
+"""Inspect and convert prompt datasets to LEGOSpec regeneration JSONL.
 
 The conversion engine is dataset-agnostic. Dataset-specific field selection lives
 in a declarative JSON adapter or in a trusted Python adapter exposing
@@ -172,7 +172,7 @@ class JsonAdapter:
 
 
 def _load_python_module(path: Path) -> ModuleType:
-    module_name = f"flashmtp_dataset_adapter_{abs(hash(path.resolve()))}"
+    module_name = f"legospec_dataset_adapter_{abs(hash(path.resolve()))}"
     spec = importlib.util.spec_from_file_location(module_name, path)
     if spec is None or spec.loader is None:
         raise ConversionError(f"cannot import Python adapter {path}")
@@ -690,7 +690,7 @@ def add_source_arguments(parser: argparse.ArgumentParser) -> None:
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Inspect or convert datasets to FlashMTP regeneration JSONL"
+        description="Inspect or convert datasets to LEGOSpec regeneration JSONL"
     )
     subparsers = parser.add_subparsers(dest="command", required=True)
 

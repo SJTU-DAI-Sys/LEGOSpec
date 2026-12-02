@@ -91,7 +91,7 @@ def render_messages(
     """Render unexpanded image placeholders; native SGLang expands vision tokens."""
     options = {}
     if processor is not None:
-        from legospec.data.multimodal import bind_image_messages, image_paths
+        from legospec.data.dataset import bind_image_messages, image_paths
 
         messages = bind_image_messages(messages, image_paths(images))
         options["chat_template"] = processor.chat_template

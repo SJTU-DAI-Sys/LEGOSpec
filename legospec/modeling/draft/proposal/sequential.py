@@ -17,7 +17,7 @@ def _sample_sequential_tokens(logits: torch.Tensor, temperature: float) -> torch
 
 
 class SequentialHead(nn.Module):
-    """Low-rank serial vocabulary head for DLite block prediction."""
+    """Low-rank serial vocabulary head for LEGOSpec block prediction."""
 
     def __init__(
         self,
@@ -173,7 +173,7 @@ class SequentialHead(nn.Module):
         return torch.cat(sampled_tokens, dim=1), torch.cat(final_logits, dim=1)
 
 
-"""DLite sequential replacement head; no unnecessary unary vocabulary projection."""
+"""LEGOSpec sequential replacement head; no unnecessary unary vocabulary projection."""
 
 
 from legospec.modeling.draft.contracts import PreparedProposal, ProposalOutput

@@ -4,10 +4,10 @@ from copy import deepcopy
 
 from transformers.models.qwen3.configuration_qwen3 import Qwen3Config
 
-from legospec.modeling.draft.runtime_config import runtime_recipe
-from legospec.modeling.draft.schema import (
+from legospec.modeling.draft.recipe import (
     execution_options,
     normalize_recipe,
+    runtime_recipe,
 )
 
 
@@ -64,13 +64,14 @@ class LegoSpecConfig(Qwen3Config):
                 "head_dim": self.head_dim,
             }
         )
-        self.execution_config = execution_options(execution_config or {})
+        self.execution_config = execution_config or {}
         self.composable_config = deepcopy(composable_config)
         self.architectures = ["LegoSpecModel"]
         if self.composable_config["context"].get("target_layer_ids") is None:
             count = (
                 5
-                if self.composable_config["backbone"].get("schedule") == "autoregressive"
+                if self.composable_config["backbone"].get("schedule")
+                == "autoregressive"
                 else self.num_hidden_layers
             )
             if self.num_target_layers < 4:

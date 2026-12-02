@@ -13,15 +13,11 @@ This package implements draft computation, frozen-target execution, configuratio
 Within `draft/`:
 
 - `configuration.py`: serializable configuration and default target-layer selection.
-- `schema.py`: recipe fields, defaults, and supported combinations.
-- `runtime_config.py`: expansion into per-layer execution parameters.
-- `loss_config.py`: loss weights, reductions, and proposal-specific objective settings.
+- `recipe.py`: recipe fields, defaults, supported combinations, objective settings, and expansion into per-layer execution parameters.
 - `modeling.py`: Context → Backbone → Proposal orchestration, shared `forward_features`/`score` interfaces, request-local `prefill`/`propose`/`commit`, and the convenience generation call into `legospec.inference`.
 - `contracts.py`: inputs, component outputs, shared embedding/head contracts, per-block `PreparedProposal` work, and `GenerationState` with confirmed/materialized lengths and pending confirmed features.
 - `export.py`: optional standalone Transformers source-bundle export.
 - `__init__.py`: model, configuration, input/output, and state exports.
-
-Components own their parameters and initialization. The model applies component reset hooks after Hugging Face initialization. Project-format checkpoints can load directly through the installed classes without a source bundle.
 
 ## Context
 
@@ -33,7 +29,7 @@ Within `draft/backbone/`:
 
 - `model.py`: layer traversal, indexer integration, and state publication; each Layer combines normalization, attention, residual connections, optional convolution, and MLP.
 - `convolution.py`: grouped dynamic convolution and initialization.
-- `state.py`: dense/latent/indexer caches, DraftState, and rollback.
+- `state.py`: dense/latent/indexer caches, DraftState, AutoregressiveState, and rollback.
 - `autoregressive.py`: shared autoregressive scheduling, masks, and state extension.
 
 The backbone schedule is `parallel` or `autoregressive`, exposed on the loaded model as `backbone_schedule`. It describes backbone execution, independently of sequential proposal sampling.
@@ -55,7 +51,6 @@ Within `draft/backbone/attention/`:
 - `access/indexer.py`: anchor-query history scoring, top-k selection, and auxiliary supervision.
 - `access/dsa.py`: selected-KV gathering and attention/teacher statistics.
 - `backends/flex.py`: FlexAttention compilation, masks, and kernel options.
-- `backends/torch_compat.py`: PyTorch compilation integration.
 
 Family selects parameterization, access selects visible history, and backend selects execution. GDN/KDA share Q/K/V/O projections between history reads and gated block attention; block reads do not write recurrent history.
 
@@ -71,13 +66,6 @@ Within `draft/proposal/`:
 - `corrector.py`: full-vocabulary residual correction (ResidualCorrectorProposal, residual_corrector parameters).
 - `sampling.py`: probability processing, sampling, and request seeds.
 
-Proposal produces distributions and tokens. Parallel HF inference prepares invariant
-block work once, then conditions each position on the actual sampled predecessor.
-Selector candidates/lattices and base vocabulary projections are reused;
-recurrent head state belongs to the prepared block. Sampling owns the request RNG,
-temperature/top-p and actual conditional probabilities. Objective computes losses,
-while inference performs acceptance/rejection.
-
 ## Objective
 
 Within `draft/objective/`:
@@ -85,8 +73,7 @@ Within `draft/objective/`:
 - `base.py`: supervision contracts and position weighting.
 - `outputs.py`: additive loss/metric numerators and denominators.
 - `token.py`: token CE, KL, TV, L1, NLA, and candidate CE.
-- `block.py`: cross-position objectives, including DPACE and E2E-TV.
-- `dpal.py`: D-PAL Rényi computation and gradients.
+- `block.py`: cross-position D-PACE, E2E-TV, and D-PAL objectives, including D-PAL credit, local actors, and custom gradients.
 - `composition.py`: named loss branches, selector/corrector base-final losses, and weighted objectives.
 - `vocab.py`: teacher distributions, indexed projections, and temporary reuse.
 - `kernels.py`: shared vocabulary-loss kernels and compilation.

@@ -1,33 +1,398 @@
-"""Expand validated public recipes into executable layer parameters."""
+"""Public recipe fields, objective settings and expanded execution parameters.
+
+Pure configuration processing shared by training and standalone inference.
+"""
 
 import math
 from copy import deepcopy
 
-from .loss_config import LATTICE_PROPOSAL_TYPES, normalize_training_recipe
-from .schema import (
-    ACCESS,
-    ACCESS_TYPES,
-    ATTENTION_TYPES,
-    DSA_DEFAULTS,
-    FAMILIES,
-    FIELDS,
-    GDN_DEFAULTS,
-    MLA_DEFAULTS,
-    PROPOSAL_TYPES,
-    boolean,
-    check_objective,
-    fields,
-    integer,
-    number,
+DEFAULT_LOSS_DECAY_GAMMA = 4.0
+TOKEN_OBJECTIVES = frozenset(
+    ("hard_ce", "soft_ce", "forward_kl", "tv", "l1", "nla", "lk_alpha")
 )
+BLOCK_OBJECTIVES = frozenset(("dpal_renyi", "dpace", "e2e_tv"))
+OBJECTIVES = TOKEN_OBJECTIVES | BLOCK_OBJECTIVES | {"weighted_sum"}
+LATTICE_PROPOSAL_TYPES = frozenset(("selector", "residual_corrector"))
+
+
+def resolve_gamma(recipe):
+    gamma = recipe.get("loss_decay_gamma", DEFAULT_LOSS_DECAY_GAMMA)
+    if gamma is None:
+        return None
+    if (
+        isinstance(gamma, bool)
+        or not isinstance(gamma, (int, float))
+        or not math.isfinite(gamma)
+        or gamma <= 0
+    ):
+        raise ValueError(
+            "objective.loss_decay_gamma must be a finite positive number or null"
+        )
+    return float(gamma)
+
+
+def loss_weight(value):
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or value < 0
+    ):
+        raise ValueError("Loss weight must be finite and nonnegative")
+    return float(value)
+
+
+def normalize_objective(recipe):
+    if not isinstance(recipe, dict) or recipe.get("type") not in OBJECTIVES:
+        raise ValueError("Unsupported composable objective: " + str(recipe))
+    result = deepcopy(recipe)
+    if result["type"] == "e2e_tv":
+        result.setdefault("loss_decay_gamma", None)
+        if result["loss_decay_gamma"] is not None:
+            raise ValueError("E2E-TV requires loss_decay_gamma=null")
+    if result["type"] == "dpal_renyi":
+        result.setdefault("loss_decay_gamma", None)
+        if result["loss_decay_gamma"] is not None:
+            raise ValueError(
+                "D-PAL requires loss_decay_gamma=null; its position weights are dynamic"
+            )
+        rho = result.get("rho", 0.3)
+        if (
+            isinstance(rho, bool)
+            or not isinstance(rho, (int, float))
+            or not math.isfinite(rho)
+            or not 0 <= rho <= 1
+        ):
+            raise ValueError("D-PAL rho must be finite and in [0,1]")
+        result["rho"] = float(rho)
+        local_loss = result.get("local_loss", "renyi")
+        if local_loss not in ("renyi", "forward_kl", "tv"):
+            raise ValueError("D-PAL local_loss must be renyi, forward_kl, or tv")
+        if "local_loss" in result:
+            result["local_loss"] = local_loss
+        reduction = result.get("reduction", "complete_block_mean")
+        if reduction not in ("complete_block_mean", "sequence_anchor_mean"):
+            raise ValueError(
+                "D-PAL reduction must be complete_block_mean or sequence_anchor_mean"
+            )
+        result["reduction"] = reduction
+    result["loss_decay_gamma"] = resolve_gamma(result)
+    if result["type"] == "dpace":
+        reduction = result.get("reduction", "complete_block_mean")
+        if reduction != "complete_block_mean":
+            raise ValueError(
+                "D-PACE requires reduction=complete_block_mean; set objective.reduction explicitly"
+            )
+        result["reduction"] = reduction
+    if result["type"] == "weighted_sum":
+        components = result.get("components")
+        if not isinstance(components, list) or not components:
+            raise ValueError("weighted_sum requires non-empty components")
+        for component in components:
+            if (
+                not isinstance(component, dict)
+                or component.get("type") not in TOKEN_OBJECTIVES
+            ):
+                raise ValueError("weighted_sum requires token-normalized components")
+            if "loss_decay_gamma" in component:
+                raise ValueError(
+                    "Set loss_decay_gamma only on the outer objective, not components"
+                )
+            component["weight"] = loss_weight(component.get("weight"))
+        if not any(c["weight"] for c in components):
+            raise ValueError("At least one component weight must be positive")
+    return result
+
+
+def normalize_training_recipe(recipe):
+    result = deepcopy(recipe)
+    proposal = result.get("proposal", {})
+    if "loss_decay_gamma" in proposal:
+        raise ValueError(
+            "proposal.loss_decay_gamma was removed; migrate to objective.loss_decay_gamma"
+        )
+    objective = result["objective"]
+    if proposal.get("type") not in LATTICE_PROPOSAL_TYPES:
+        result["objective"] = normalize_objective(objective)
+        return result
+    branch_type = (
+        "corrector_losses"
+        if proposal["type"] == "residual_corrector"
+        else "selector_losses"
+    )
+    if objective.get("type") != branch_type:
+        raise ValueError(
+            f"{proposal['type']} training requires objective.type={branch_type} with base and final objectives"
+        )
+    gamma = resolve_gamma(objective)
+    branches = {"type": branch_type, "loss_decay_gamma": gamma}
+    for name, default_weight in (("base", 0.1), ("final", 1.0)):
+        branch = deepcopy(objective.get(name, {"type": "hard_ce"}))
+        if "loss_decay_gamma" in branch:
+            raise ValueError(
+                "Set loss_decay_gamma only on objective, not its " + name + " branch"
+            )
+        weight = loss_weight(branch.pop("weight", default_weight))
+        branch = normalize_objective({**branch, "loss_decay_gamma": gamma})
+        branch.pop("loss_decay_gamma")
+        branches[name] = {**branch, "weight": weight}
+    if not any(branches[name]["weight"] for name in ("base", "final")):
+        raise ValueError("At least one proposal branch weight must be positive")
+    if proposal["type"] == "selector" and branches["final"]["type"] != "hard_ce":
+        raise ValueError("Selector currently trains final candidate CE only")
+    result["objective"] = branches
+    return result
+
+
+ATTENTION_TYPES = ("mha", "gqa", "mqa", "mla", "gdn", "kda")
+ACCESS_TYPES = ("dense", "sliding_window", "dsa", "linear")
+PROPOSAL_TYPES = (
+    "parallel",
+    "markov",
+    "rnn",
+    "sequential_rnn",
+    "selector",
+    "residual_corrector",
+)
+MLA_DEFAULTS = dict(
+    num_attention_heads=16,
+    num_key_value_heads=16,
+    q_lora_rank=None,
+    kv_lora_rank=512,
+    qk_nope_head_dim=128,
+    qk_rope_head_dim=64,
+    v_head_dim=128,
+    rope_interleave=True,
+)
+GDN_DEFAULTS = dict(
+    linear_num_key_heads=16,
+    linear_num_value_heads=32,
+    linear_key_head_dim=128,
+    linear_value_head_dim=128,
+    query_conv_kernel_size=2,
+    context_conv_kernel_size=4,
+    query_conv_mode="block",
+)
+DSA_DEFAULTS = dict(
+    num_query_heads=4,
+    head_dim=128,
+    rope_head_dim=64,
+    index_topk=1024,
+    anchor_chunk_size=16,
+    stage="sparse",
+    enabled=True,
+    loss_weight=1.0,
+)
+EXECUTION_DEFAULTS = dict(
+    attention_backend="sdpa", flex_attention_backend="TRITON", gdn_backend="auto"
+)
+
+# The field manual and coverage tests use these exact sets.
+FIELDS = {
+    "recipe": {
+        "context",
+        "backbone",
+        "proposal",
+        "objective",
+        "mask_token_id",
+        "attention_configs",
+        "access_configs",
+    },
+    "context": {"type", "target_layer_ids", "fusion", "normalize"},
+    "backbone": {"schedule", "input_fusion", "type", "layers", "query_attention"},
+    "layer": {
+        "attention",
+        "access",
+        "local_operator",
+        "window_size",
+        "block_attention",
+    },
+    "block_attention": {"gate_init"},
+    "local_operator": {"type", "kernel_size", "group_size"},
+    "mha": {"num_attention_heads", "num_key_value_heads", "head_dim"},
+    "gqa": {"num_attention_heads", "num_key_value_heads", "head_dim"},
+    "mqa": {"num_attention_heads", "num_key_value_heads", "head_dim"},
+    "mla": set(MLA_DEFAULTS),
+    "gdn": set(GDN_DEFAULTS),
+    "kda": set(GDN_DEFAULTS),
+    "dense": set(),
+    "linear": set(),
+    "sliding_window": {"window_size"},
+    "dsa": set(DSA_DEFAULTS) | {"rope_theta"},
+    "execution": set(EXECUTION_DEFAULTS),
+    "target_attention": {"num_attention_heads", "num_key_value_heads", "head_dim"},
+    "parallel": {"type"},
+    "markov": {"type", "rank"},
+    "rnn": {"type", "rank"},
+    "sequential_rnn": {"type", "rank"},
+    "selector": {"type", "rank", "top_k", "stop_gradient"},
+    "component": {"type", "weight"},
+    "branch": {"weight"},
+    "objective": {"type", "loss_decay_gamma"},
+    "weighted_sum": {"type", "loss_decay_gamma", "components"},
+    "dpace": {"type", "loss_decay_gamma", "alpha", "reduction"},
+    "dpal_renyi": {"type", "loss_decay_gamma", "rho", "reduction", "local_loss"},
+    "selector_losses": {"type", "loss_decay_gamma", "base", "final"},
+}
+FIELDS["residual_corrector"] = set(FIELDS["selector"])
+FIELDS["corrector_losses"] = set(FIELDS["selector_losses"])
+
+
+def fields(value, allowed, path):
+    if not isinstance(value, dict):
+        raise ValueError(path + " must be an object")
+    unknown = set(value) - set(allowed)
+    if unknown:
+        raise ValueError(path + ": unknown field(s): " + ", ".join(sorted(unknown)))
+
+
+def integer(value, path, minimum=1):
+    if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+        raise ValueError(path + " must be an integer >= " + str(minimum))
+
+
+def number(value, path, minimum=0, strict=False):
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, (int, float))
+        or not math.isfinite(value)
+        or (value <= minimum if strict else value < minimum)
+    ):
+        raise ValueError(
+            path
+            + " must be a finite number "
+            + ("> " if strict else ">= ")
+            + str(minimum)
+        )
+
+
+def boolean(value, path):
+    if not isinstance(value, bool):
+        raise ValueError(path + " must be boolean")
+
+
+def execution_options(value):
+    fields(value, FIELDS["execution"], "execution_config")
+    result = {**EXECUTION_DEFAULTS, **value}
+    for key, options in {
+        "attention_backend": ("eager", "sdpa", "flex_attention"),
+        "flex_attention_backend": ("TRITON", "FLASH"),
+        "gdn_backend": ("auto", "fla", "reference"),
+    }.items():
+        if result[key] not in options:
+            raise ValueError(
+                "execution_config." + key + " must be one of " + str(options)
+            )
+    return result
+
+
+def check_objective(value, path="objective", branch=False, component=False):
+    kind = value.get("type") if isinstance(value, dict) else None
+    if not isinstance(kind, str) or kind not in TOKEN_OBJECTIVES | BLOCK_OBJECTIVES | {
+        "weighted_sum",
+        "selector_losses",
+        "corrector_losses",
+    }:
+        raise ValueError(path + ": unsupported objective")
+    allowed = set(FIELDS.get(kind, FIELDS["objective"]))
+    if branch or component:
+        allowed.discard("loss_decay_gamma")
+        allowed.update(FIELDS["branch"])
+    if component:
+        allowed = FIELDS["component"]
+    fields(value, allowed, path)
+    if "weight" in value:
+        number(value["weight"], path + ".weight")
+    if kind in ("selector_losses", "corrector_losses"):
+        if branch or component:
+            raise ValueError("base/final losses require an outer objective")
+        for side in ("base", "final"):
+            if side in value:
+                check_objective(value[side], path + "." + side, branch=True)
+    if kind == "weighted_sum":
+        if not isinstance(value.get("components"), list) or not value["components"]:
+            raise ValueError(path + ".components must be a nonempty array")
+        for index, item in enumerate(value["components"]):
+            if not isinstance(item, dict) or item.get("type") not in TOKEN_OBJECTIVES:
+                raise ValueError("weighted_sum supports token objectives only")
+            check_objective(
+                item, path + ".components[" + str(index) + "]", component=True
+            )
+            if "weight" not in item:
+                raise ValueError("weighted_sum component requires weight")
+    if kind == "dpace":
+        alpha = value.get("alpha", 0.5)
+        number(alpha, path + ".alpha")
+        if (
+            alpha > 1
+            or value.get("reduction", "complete_block_mean") != "complete_block_mean"
+        ):
+            raise ValueError(
+                "dpace requires alpha in [0,1] and reduction=complete_block_mean"
+            )
+
+
+FAMILIES = {
+    "dense": ("mha", "gqa", "mqa"),
+    "latent": ("mla",),
+    "linear": ("gdn", "kda"),
+}
+ACCESS = {"full": "dense", "swa": "sliding_window", "dsa": "dsa"}
+
+
+def normalize_recipe(config):
+
+    original = config.composable_config
+    if (
+        original["backbone"].get("schedule") == "autoregressive"
+        and len(original["backbone"]["layers"]) != 1
+    ):
+        raise ValueError("EAGLE3 requires exactly one backbone layer")
+    for layer in original["backbone"]["layers"]:
+        fields(layer, {"attention", "local_operator"}, "layers[]")
+        attn = layer["attention"]
+        fields(
+            attn, {"family", "variant", "access", "window_size"}, "layers[].attention"
+        )
+        family, variant = attn.get("family"), attn.get("variant")
+        if family not in FAMILIES or variant not in FAMILIES[family]:
+            raise ValueError("Invalid attention family/variant")
+        if family == "linear":
+            if "access" in attn or "window_size" in attn:
+                raise ValueError(
+                    "Linear attention reads recurrent state; token access does not apply"
+                )
+        elif attn.get("access", "full") not in ACCESS:
+            raise ValueError("Token access must be full, swa or dsa")
+    fields(original.get("access_configs", {}), set(ACCESS), "access_configs")
+    normalized = _validate_expanded(_execution_recipe(config))
+    variants = [
+        layer["attention"]["variant"] for layer in original["backbone"]["layers"]
+    ]
+    for layer, variant in zip(normalized["backbone"]["layers"], variants):
+        family = next(f for f, vs in FAMILIES.items() if variant in vs)
+        access = layer.pop("access")
+        branch = layer.pop("block_attention", None)
+        layer["attention"] = {"family": family, "variant": variant}
+        if family == "linear":
+            normalized["attention_configs"][variant]["gate_init"] = branch["gate_init"]
+        else:
+            layer["attention"]["access"] = next(
+                k for k, v in ACCESS.items() if v == access
+            )
+            if "window_size" in layer:
+                layer["attention"]["window_size"] = layer.pop("window_size")
+    normalized["access_configs"] = {
+        next(k for k, v in ACCESS.items() if v == key): value
+        for key, value in normalized["access_configs"].items()
+        if key != "linear"
+    }
+    return normalized
 
 
 def _validate_expanded(config):
     r = deepcopy(config.composable_config)
     fields(r, FIELDS["recipe"], "composable_config")
-    for required in ("context", "backbone", "attention_configs"):
-        if required not in r:
-            raise ValueError("composable_config requires " + required)
     autoregressive = r["backbone"].get("schedule") == "autoregressive"
     if autoregressive:
         if r["backbone"].get("input_fusion") != "concat_hidden":
@@ -36,13 +401,13 @@ def _validate_expanded(config):
             raise ValueError("EAGLE3 currently requires attention_dropout=0")
         r.setdefault("proposal", {"type": "parallel"})
         if r["proposal"] != {"type": "parallel"}:
-            raise ValueError("autoregressive currently supports parallel projection only")
+            raise ValueError(
+                "autoregressive currently supports parallel projection only"
+            )
         r.setdefault(
             "objective", {"type": "soft_ce", "loss_decay_gamma": -1 / math.log(0.8)}
         )
         r["objective"].setdefault("loss_decay_gamma", -1 / math.log(0.8))
-    elif "proposal" not in r or "objective" not in r:
-        raise ValueError("composable_config requires proposal and objective")
     integer(config.block_size, "block_size", 2)
     integer(config.num_hidden_layers, "num_hidden_layers")
     integer(config.num_target_layers, "num_target_layers")
@@ -61,7 +426,10 @@ def _validate_expanded(config):
         "concat_hidden",
     ):
         raise ValueError("Unsupported input fusion")
-    if not autoregressive and r["backbone"].get("input_fusion", "identity") != "identity":
+    if (
+        not autoregressive
+        and r["backbone"].get("input_fusion", "identity") != "identity"
+    ):
         raise ValueError("parallel schedule requires identity input fusion")
     if "fusion" in r["context"]:
         if r["context"]["type"] != "gated_fusion" or r["context"]["fusion"] not in (
@@ -104,26 +472,18 @@ def _validate_expanded(config):
         query_attention == "causal_parallel"
         and r["context"]["type"] != "concat_projection"
     ):
-        raise ValueError("causal_parallel requires DFlash context")
+        raise ValueError("causal_parallel requires concat_projection context")
     used, accesses = set(), set()
     for layer in b["layers"]:
         fields(layer, FIELDS["layer"], "layers[]")
         kind, access = layer.get("attention"), layer.get("access")
         if query_attention == "causal_parallel" and (kind, access) != ("gqa", "dense"):
             raise ValueError("causal_parallel requires dense GQA in every layer")
-        if kind not in ATTENTION_TYPES or access not in ACCESS_TYPES:
-            raise ValueError("each layer requires an attention type and access")
         if "window_size" in layer:
             if access != "sliding_window":
                 raise ValueError("layers[].window_size requires sliding_window access")
             integer(layer["window_size"], "layers[].window_size")
-        if (kind in ("gdn", "kda")) != (access == "linear"):
-            raise ValueError(
-                "invalid attention/access combination: " + kind + "/" + access
-            )
         if "block_attention" in layer:
-            if kind not in ("gdn", "kda"):
-                raise ValueError("block_attention requires a GDN layer")
             block_attention = layer["block_attention"]
             fields(block_attention, FIELDS["block_attention"], "block_attention")
             gate_init = block_attention.setdefault("gate_init", 0.1)
@@ -153,10 +513,7 @@ def _validate_expanded(config):
         if "local_operator" in layer:
             layer["local_operator"] = op
         if autoregressive and (
-            len(b["layers"]) != 1
-            or kind != "gqa"
-            or access != "dense"
-            or op["type"] != "none"
+            kind != "gqa" or access != "dense" or op["type"] != "none"
         ):
             raise ValueError(
                 "EAGLE3 requires exactly one dense GQA layer without local operators"
@@ -286,7 +643,9 @@ def _validate_expanded(config):
             any(layer["access"] != "dsa" for layer in b["layers"])
             or p["type"] in LATTICE_PROPOSAL_TYPES
         ):
-            raise ValueError("DSA requires all layers using dsa and no lattice proposal")
+            raise ValueError(
+                "DSA requires all layers using dsa and no lattice proposal"
+            )
         if config.execution_config["attention_backend"] != "sdpa":
             raise ValueError("DSA currently supports SDPA only")
     if config.execution_config["attention_backend"] == "flex_attention":
@@ -303,9 +662,9 @@ def _validate_expanded(config):
                 if min(qk, vd) < 16:
                     raise ValueError("FlexAttention requires QK/V dimensions >=16")
     check_objective(r["objective"])
-    if (
-        p.get("type") not in LATTICE_PROPOSAL_TYPES
-        and r["objective"].get("type") in ("selector_losses", "corrector_losses")
+    if p.get("type") not in LATTICE_PROPOSAL_TYPES and r["objective"].get("type") in (
+        "selector_losses",
+        "corrector_losses",
     ):
         raise ValueError("base/final losses require selector or residual_corrector")
     r = normalize_training_recipe(r)
@@ -314,7 +673,7 @@ def _validate_expanded(config):
 
 def runtime_recipe(config):
     """Expand only in memory: serialized recipes stay compact and shared."""
-    config = _execution_recipe(config, validate=False)
+    config = _execution_recipe(config)
     r = deepcopy(config.composable_config)
     profiles, accesses = r.pop("attention_configs"), r.pop("access_configs")
     layers = []
@@ -376,7 +735,7 @@ def runtime_recipe(config):
     return r
 
 
-def _execution_recipe(config, *, validate=True):
+def _execution_recipe(config):
     result = deepcopy(config)
     r = deepcopy(config.composable_config)
     profiles = r["attention_configs"]
@@ -384,40 +743,22 @@ def _execution_recipe(config, *, validate=True):
     for variant in ("gdn", "kda"):
         if variant in profiles:
             gate = profiles[variant].pop("gate_init", 0.1)
-            number(gate, variant + ".gate_init", strict=True)
-            if gate >= 1:
-                raise ValueError("gate_init must be between zero and one")
             gates[variant] = gate
     for layer in r["backbone"]["layers"]:
-        fields(layer, {"attention", "local_operator"}, "layers[]")
         attn = layer["attention"]
-        fields(
-            attn, {"family", "variant", "access", "window_size"}, "layers[].attention"
-        )
         family, variant = attn.get("family"), attn.get("variant")
-        if family not in FAMILIES or variant not in FAMILIES[family]:
-            raise ValueError("Invalid attention family/variant")
         layer["attention"] = variant
         if family == "linear":
-            if "access" in attn or "window_size" in attn:
-                raise ValueError(
-                    "Linear attention reads recurrent state; token access does not apply"
-                )
             layer["access"] = "linear"
             layer["block_attention"] = {
                 "gate_init": gates.get(variant, 0.1),
             }
         else:
             access = attn.get("access", "full")
-            if access not in ACCESS:
-                raise ValueError("Token access must be full, swa or dsa")
             layer["access"] = ACCESS[access]
             if "window_size" in attn:
                 layer["window_size"] = attn["window_size"]
     ac = r.setdefault("access_configs", {})
-    fields(ac, set(ACCESS), "access_configs")
     r["access_configs"] = {ACCESS[k]: v for k, v in ac.items()}
     result.composable_config = r
-    if validate:
-        result.composable_config = _validate_expanded(result)
     return result

@@ -319,11 +319,8 @@ def run_draft(session, *, batch_source=iter_logical_batches, save=None, log=log_
             if pending_rng is not None:
                 restore_rng_state(pending_rng)
                 pending_rng = None
-            prepare_window = getattr(
-                execution_windows, "prepare_optimizer_window", None
-            )
-            if accumulated == 0 and prepare_window is not None:
-                prepared = prepare_window(
+            if accumulated == 0:
+                prepared = execution_windows.prepare_optimizer_window(
                     session,
                     data,
                     batch_iterator,
@@ -361,9 +358,7 @@ def run_draft(session, *, batch_source=iter_logical_batches, save=None, log=log_
                 )
                 window.backward(output)
                 del output
-            release_batch = getattr(execution_windows, "release_batch", None)
-            if release_batch is not None:
-                release_batch(data)
+            execution_windows.release_batch(data)
             state.phase_step += 1
             state.global_step += 1
             state.epoch, state.next_batch = divmod(

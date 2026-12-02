@@ -321,8 +321,6 @@ def prepare_sample_epoch_layout(
                 minimum_anchor=minimum_anchor,
             )
         )
-    if not layouts:
-        raise ValueError("Cannot prepare anchors for an empty batch")
     return BlockLayout(
         **{
             field.name: torch.cat(
@@ -458,10 +456,6 @@ def select_tp_rank_batch(value, tp_rank: int):
         return tuple((select_tp_rank_batch(item, tp_rank) for item in value))
     if isinstance(value, list):
         return [select_tp_rank_batch(item, tp_rank) for item in value]
-    if not isinstance(value, torch.Tensor) or value.ndim == 0:
-        raise TypeError(
-            "TP draft batch values must be batch-first tensors or containers."
-        )
     if not 0 <= int(tp_rank) < value.size(0):
         raise ValueError(
             f"TP rank {tp_rank} cannot select from batch size {value.size(0)}."

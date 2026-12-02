@@ -7,7 +7,6 @@ import copy
 import torch
 import torch.distributed as dist
 
-import legospec.training.target.streaming as target_streaming
 from legospec.distributed.transport import TargetFeaturePacket, TargetFeatureSpec
 from legospec.modeling.draft.objective.composition import LossBranches
 from legospec.training.target.features import select_target_features
@@ -52,16 +51,12 @@ def run_target(session):
             replay_skipped=True,
             prepare_batches=(
                 lambda batches: prepare_target_batches(session, phase, batches)
-            )
-            if hasattr(target_streaming, "prepare_target_batches")
-            else None,
+            ),
             annotate_packet=(
                 lambda packet, data: annotate_target_packet(
                     session, phase, packet, data
                 )
-            )
-            if hasattr(target_streaming, "annotate_target_packet")
-            else None,
+            ),
         )
         if args.profile and topology.is_target_leader:
             print(

@@ -7,11 +7,11 @@ from dataclasses import replace
 
 from torch import nn
 
-from legospec.modeling.draft.loss_config import (
+from legospec.modeling.draft.objective.token import CandidateCEObjective
+from legospec.modeling.draft.recipe import (
     LATTICE_PROPOSAL_TYPES,
     normalize_training_recipe,
 )
-from legospec.modeling.draft.objective.token import CandidateCEObjective
 
 
 class LossBranches(nn.Module):
@@ -81,8 +81,6 @@ class LossBranches(nn.Module):
 
 """Weighted token objectives with a shared mask, decay, and denominator."""
 
-import math
-
 import torch
 
 from legospec.modeling.draft.objective.base import Objective
@@ -113,23 +111,15 @@ class WeightedSumObjective(Objective):
     def __init__(self, recipe, proposal_type="parallel"):
         super().__init__(recipe, proposal_type)
         recipe = self.recipe
-        components = recipe.get("components")
-        if not isinstance(components, list) or not components:
-            raise ValueError("weighted_sum requires non-empty components")
+        components = recipe["components"]
         objectives, weights = [], []
         for component in components:
             item = dict(component)
             kind = item.get("type")
-            if kind not in self.COMPONENTS:
-                raise ValueError("weighted_sum requires token-normalized components")
             weight = float(item.pop("weight"))
-            if not math.isfinite(weight) or weight < 0:
-                raise ValueError("Component weights must be finite and nonnegative")
             item["loss_decay_gamma"] = recipe["loss_decay_gamma"]
             objectives.append(self.COMPONENTS[kind](item, proposal_type))
             weights.append(weight)
-        if not any(weights):
-            raise ValueError("At least one component weight must be positive")
         self.components = nn.ModuleList(objectives)
         self.weights = tuple(weights)
         self.needs_teacher = any(

@@ -5,8 +5,7 @@ from typing import Optional
 
 import torch
 
-from .backbone.autoregressive import AutoregressiveState
-from .backbone.state import DraftState
+from .backbone.state import AutoregressiveState, DraftState
 
 
 @dataclass

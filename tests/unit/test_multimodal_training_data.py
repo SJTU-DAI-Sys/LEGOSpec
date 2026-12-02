@@ -111,7 +111,7 @@ def test_jsonl_media_order_all_assistant_spans_and_text_only_rows(tmp_path):
 
 @pytest.mark.parametrize("strict_length", [0, 1])
 def test_malformed_image_alignment_and_length_fail_explicitly(tmp_path, strict_length):
-    from legospec.data.multimodal import preprocess_image_dialogue
+    from legospec.data.dataset import preprocess_image_dialogue
 
     path = tmp_path / "a.jpg"
     Image.new("RGB", (2, 2)).save(path)
@@ -133,7 +133,8 @@ def test_malformed_image_alignment_and_length_fail_explicitly(tmp_path, strict_l
 
 def test_shifted_complete_blocks_never_supervise_prompt_images_or_padding(tmp_path):
     import torch
-    from legospec.data.multimodal import preprocess_image_dialogue
+
+    from legospec.data.dataset import preprocess_image_dialogue
     from legospec.training.data.batch import prepare_sample_epoch_layout
 
     path = tmp_path / "image.jpg"

@@ -9,6 +9,27 @@ from .attention.linear.cache import GDNBackboneState
 
 
 @dataclass
+class AutoregressiveState:
+    """Request-local draft state; target KV is owned by the verifier."""
+
+    key: torch.Tensor | None = None
+    value: torch.Tensor | None = None
+    hidden: torch.Tensor | None = None
+
+    @property
+    def length(self):
+        return 0 if self.key is None else self.key.shape[-2]
+
+    def crop(self, length):
+        if not 0 <= length <= self.length:
+            raise ValueError("Invalid EAGLE3 cache crop")
+        if self.key is not None:
+            self.key = self.key[..., :length, :]
+            self.value = self.value[..., :length, :]
+        self.hidden = None
+
+
+@dataclass
 class LayerState:
     key_states: torch.Tensor
     value_states: torch.Tensor

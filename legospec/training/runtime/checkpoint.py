@@ -231,14 +231,6 @@ def reserve_output_dir(output_dir: str) -> str:
     return selected
 
 
-def _load_common_state(path: Optional[str]) -> Optional[dict]:
-    if path is None:
-        return None
-    return torch.load(
-        os.path.join(path, "training_state.pt"), map_location="cpu", weights_only=False
-    )
-
-
 def training_metadata(session):
     metadata = {
         "loss_config": copy.deepcopy(
@@ -262,15 +254,7 @@ def training_metadata(session):
     branches = LossBranches(session.draft.config.composable_config)
     objective_types = {o.recipe["type"] for o in branches.objectives.values()}
     if "dpal_renyi" in objective_types:
-        import hashlib
-
-        from legospec.modeling.draft.objective import dpal
-
         metadata.update(
-            dpal_reference_commit=dpal.REFERENCE_COMMIT,
-            dpal_source_sha256=hashlib.sha256(
-                Path(dpal.__file__).read_bytes()
-            ).hexdigest(),
             dpal_distribution="full_vocabulary_temperature_1",
             dpal_credit="detached_overlap_prefix_suffix",
             dpal_interpretation="offline_teacher_forced_surrogate",

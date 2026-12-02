@@ -9,7 +9,7 @@ from legospec.modeling.draft.backbone.state import LayerState
 
 
 class AttentionBase(nn.Module):
-    """Shared scaffold for the DFlash-family attention modes.
+    """Shared scaffold for dense and latent attention.
 
     Subclasses own only the projection parameterization: ``_init_projections``
     builds the weights and must define ``scaling``, ``num_key_value_groups``,
@@ -31,7 +31,7 @@ class AttentionBase(nn.Module):
         self.attention_dropout = config.attention_dropout
         if config._attn_implementation == "flex_attention":
             assert config.attention_dropout == 0.0, (
-                "DFlash FlexAttention requires attention_dropout=0.0"
+                "FlexAttention requires attention_dropout=0.0"
             )
         self.is_causal = False
         self.sliding_window = (
@@ -40,10 +40,6 @@ class AttentionBase(nn.Module):
             else None
         )
         self._init_projections(config)
-        for attribute in ("scaling", "num_key_value_groups", "o_proj"):
-            assert hasattr(self, attribute), (
-                f"_init_projections must define {attribute}"
-            )
 
     def _init_projections(self, config: Qwen3Config) -> None:
         raise NotImplementedError

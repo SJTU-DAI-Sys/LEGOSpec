@@ -52,7 +52,14 @@ def bind_image_messages(conversation, images):
 
 
 def preprocess_image_dialogue(
-    processor, conversation, images, template, max_length, *, train_only_last_turn=False
+    processor,
+    conversation,
+    images,
+    template,
+    max_length,
+    *,
+    train_only_last_turn=False,
+    reasoning_effort: str | None = None,
 ):
     """Use the target template and processor's image sizing without storing pixels."""
     if not conversation:
@@ -65,8 +72,10 @@ def preprocess_image_dialogue(
         messages.insert(0, {"role": "system", "content": template.system_prompt})
 
     options = {"enable_thinking": template.enable_thinking, "preserve_thinking": True}
-    if template.reasoning_effort is not None:
-        options["reasoning_effort"] = template.reasoning_effort
+    if reasoning_effort is None:
+        reasoning_effort = template.reasoning_effort
+    if reasoning_effort is not None:
+        options["reasoning_effort"] = reasoning_effort
 
     def render(turns, *, generate=False):
         return tokenizer.apply_chat_template(

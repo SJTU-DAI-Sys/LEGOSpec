@@ -1,48 +1,42 @@
 # Running tests
 
-Install the base HF environment and test tools from the repository root:
+Install from the repository root:
 
 ```bash
 uv sync --group test
 source .venv/bin/activate
 ```
 
-For the full training suite, use `uv sync --extra train --group test`. Add
-`--extra hopper` for GDN coverage on Hopper GPUs. Native SGLang runtime tests
-can use `uv sync --extra sglang --group test`.
+For training tests, use `uv sync --extra train --group test`; add `--extra hopper` for GDN on Hopper. Native SGLang tests use `--extra sglang --group test`.
 
-Run the HF inference tests in the base environment:
+## Run
+
+HF inference and benchmarks:
 
 ```bash
 python -m pytest tests/unit/test_hf_eval.py tests/unit/test_eval_datasets.py tests/unit/test_block_generation.py -q
 ```
 
-With the training dependencies installed, run CPU coverage:
+Full CPU suite with training dependencies:
 
 ```bash
 CUDA_VISIBLE_DEVICES="" OMP_NUM_THREADS=1 python -m pytest tests/unit -q -rs
 ```
 
-Run with an available CUDA device:
+With an available GPU:
 
 ```bash
 CUDA_VISIBLE_DEVICES=0 OMP_NUM_THREADS=1 python -m pytest tests/unit -q -rs
 ```
 
-Tests that require unavailable hardware or optional dependencies report skips. Use `-k` to select a topic, for example `-k selector`.
+Use `-k selector` to select a topic. Tests skip when required hardware or optional dependencies are unavailable. Generated files and compilation caches go under `tmp_exp/artifacts/`.
 
-The suite covers model outputs and gradients, attention and cache state, data loading, training losses, distributed protocols, checkpoint restoration, and export. These checks do not measure end-to-end decoding speed or acceptance on a language-model benchmark.
+## Test files
 
-- `unit/` contains runnable correctness and regression tests.
-- `reference/` contains small fixed numerical references and source provenance.
-- `conftest.py` configures shared fixtures and temporary storage.
+- `unit/`: correctness and regression tests.
+- `reference/`: fixed D-PAL/EAGLE3 sources, verifier, numerical fixtures, and provenance JSON files.
+- `conftest.py`: shared temporary-storage setup.
 
-Generated files and default compilation caches are written under `tmp_exp/artifacts/`.
+Keep reference notices, licenses, revisions, and hashes. Do not change reference math to make a test pass.
 
-HF inference and benchmark regression coverage: `python -m pytest tests/unit/test_hf_eval.py tests/unit/test_eval_datasets.py tests/unit/test_block_generation.py -q`. Fixtures use tiny random models and local synthetic requests; throughput experiments belong in `tmp_exp/`.
-
-## SGLang DFlux entrypoints
-
-`test_sglang_eval.py` checks native engine options, shared multi-turn prompts,
-AR replay, and batch-weighted throughput/counter aggregation without model downloads.
-SGLang kernel regressions run from the fork against the installed wheel.
+[Deferred tests](../development/README.md) are outside default test discovery. Run [inference benchmarks](../scripts/eval/README.md#benchmark-evaluation) for decoding speed and acceptance.

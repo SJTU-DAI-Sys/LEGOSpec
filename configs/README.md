@@ -1,36 +1,32 @@
 # Model recipes
 
-LEGOSpec uses two configuration files:
-
-- A **JSON model recipe** selects Context, Backbone, Proposal, and Objective.
-- A **YAML launcher** selects model/data paths, GPUs, batching, optimizer, logging, and checkpoint settings.
-
-Start with the complete launcher example in the [training guide](../scripts/train/README.md#example-training-run). Set `arguments.draft_config` to a JSON recipe in this directory.
+Select a JSON recipe with `arguments.draft_config` in your [training launcher](../scripts/train/README.md#example-training-run). JSON configures Context, Backbone, Proposal, and Objective; YAML configures paths, GPUs, and training settings.
 
 ## Choose a recipe
 
-- [DFlux](dflux.json): SWA–GQA hybrid backbone (4× SWA-512 + 1× full GQA) with block-local grouped convolution, residual corrector, and soft-CE + D-PAL supervision.
-- [DFlash](dflash.json): original DFlash recipe with five full GQA layers, parallel proposal, and decayed hard-CE loss.
-- [DFlash2](dflash2.json): original DFlash2 recipe with five full GQA layers, block-local grouped convolution, candidate-only top-k selector, and base + final hard-CE losses.
-- [DSpark](dspark.json): original DSpark recipe with five full GQA layers, low-rank Markov proposal, and weighted hard-CE + L1 loss.
+- [DFlux](dflux.json): four SWA-512 layers and one full GQA layer, grouped convolution, residual corrector, and soft-CE + D-PAL loss.
+- [DFlash](dflash.json): five full GQA layers, parallel proposal, and decayed hard-CE loss.
+- [DFlash2](dflash2.json): five full GQA layers, grouped convolution, top-k candidate selector, and base + final hard-CE losses.
+- [DSpark](dspark.json): five full GQA layers, low-rank Markov proposal, and hard-CE + L1 loss.
 - [EAGLE3](composable_eagle3.json): autoregressive drafting.
-- [Parallel + D-PAL](composable_parallel_dpal_renyi.json): five GQA layers, parallel token prediction, and D-PAL supervision.
-- [RNN + D-PAL](composable_rnn_dpal_renyi.json): an RNN proposal with D-PAL supervision.
-- ... Many combinations! Build your own draft.
+- [Parallel + D-PAL](composable_parallel_dpal_renyi.json): five GQA layers, parallel proposal, and D-PAL loss.
+- [RNN + D-PAL](composable_rnn_dpal_renyi.json): RNN proposal with D-PAL loss.
 
-Inspect the selected recipe before changing targets. Target layer IDs are zero-based decoder layer indices. Hidden size, vocabulary, RoPE, and mask token need to match the intended draft/target pair. Draft and target backbone type and head layouts may differ.
+When changing targets, check target layer IDs, hidden size, vocabulary, RoPE, and mask token. Layer IDs are zero-based. Draft and target attention layouts may differ.
 
-## Attention settings
+## Attention and proposals
 
-Attention is described by family, variant, and access:
+Set each layer's attention family, variant, and access:
 
 ```json
 {"attention": {"family": "dense", "variant": "gqa", "access": "swa"}}
 ```
 
-Dense attention includes MHA, GQA, and MQA; latent attention uses MLA. Full, sliding-window (`swa`), and DSA access are available for supported dense/latent combinations. Set shared parameters in `attention_configs` and `access_configs`.
+Set shared parameters in `attention_configs` and `access_configs`. Dense attention supports MHA/GQA/MQA; latent attention uses MLA; linear attention uses GDN/KDA. See [attention configuration](../docs/ATTENTION_CONFIG.md) for supported combinations.
 
-GDN and KDA use the linear family and include gated block attention internally. See [attention configuration](../docs/ATTENTION_CONFIG.md) for supported fields and combinations.
+`backbone.schedule` is `parallel` by default; EAGLE3 uses `autoregressive`.
 
-For YAML fields, launch commands, online/offline modes, and checkpoint settings,
-see [training and launcher configuration](../scripts/train/README.md).
+- `proposal.type: selector` selects among top-k candidates and uses `selector_losses`.
+- `proposal.type: residual_corrector` corrects full-vocabulary logits and uses `corrector_losses`.
+
+Both accept `rank`, `top_k`, and `stop_gradient`, with `base` and `final` loss branches.

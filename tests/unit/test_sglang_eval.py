@@ -240,3 +240,37 @@ def test_image_thinking_inputs_survive_native_generation_and_replay(tmp_path):
         output=tmp_path / "replay.jsonl",
         warmup=0,
     )
+
+
+@pytest.mark.parametrize("effort,budget", [("medium", 2048), ("xhigh", 4096)])
+def test_reasoning_effort_and_generation_budget_reach_native_template(effort, budget):
+    from legospec.inference.sglang import render_messages
+
+    parser = argparse.ArgumentParser()
+    add_arguments(parser)
+    args = parser.parse_args(
+        [
+            "--target-model",
+            "target",
+            "--enable-thinking",
+            "--reasoning-effort",
+            effort,
+            "--max-new-tokens",
+            str(budget),
+        ]
+    )
+
+    class Tokenizer:
+        def apply_chat_template(self, messages, **kwargs):
+            assert kwargs["enable_thinking"] is True
+            assert kwargs["reasoning_effort"] == effort
+            assert kwargs["add_generation_prompt"] is True
+            return [1, 2, 3]
+
+    assert render_messages(
+        Tokenizer(),
+        [{"role": "user", "content": "question"}],
+        enable_thinking=args.enable_thinking,
+        reasoning_effort=args.reasoning_effort,
+    ) == [1, 2, 3]
+    assert sampling_options(args)["max_new_tokens"] == budget

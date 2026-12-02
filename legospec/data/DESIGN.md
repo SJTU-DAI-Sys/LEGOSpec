@@ -7,8 +7,10 @@ This package prepares conversations, captures target hidden states, and reads an
 - `template.py`: chat-template definitions and registration.
 - `parse.py`: General, Harmony, and Thinking parsers.
 - `dataset.py`: JSONL field projection, text/vision preprocessing, tokenization, loss masks, HF Dataset construction, and text/vision collators.
-- `multimodal.py`: ordered image binding shared by training and native inference, processor-derived image token counts, and assistant loss masks. Preprocessed records retain paths and prompt IDs for native target preprocessing without storing pixel tensors.
+- `multimodal.py`: ordered image binding shared by training and native inference, processor-derived image token counts, and assistant loss masks. Preprocessed records retain paths and prompt IDs for native target preprocessing without storing pixel tensors. Optional per-record `reasoning_effort` overrides the shared template default for every turn, including the prefixes used to align assistant loss masks.
 - `__init__.py`: public dataset and hidden-cache interfaces.
+
+Processed caches use uncompressed Arrow IPC with the `.arrow` extension. Token IDs (including native vision prompt IDs) are stored as int32, and attention/loss masks as bit-packed Arrow bool. Existing field shapes and token values are preserved; Torch formatting supplies runtime tensors. Image paths and native image-token expansion remain unchanged.
 
 Collators receive sequence-parallel dimensions explicitly. Training samplers and DataLoader construction belong to `training/data/loader.py`.
 

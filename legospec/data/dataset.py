@@ -367,9 +367,15 @@ def build_training_dataset(
                     template,
                     max_length,
                     train_only_last_turn=train_only_last_turn,
+                    reasoning_effort=reasoning_effort,
                 )
-                for conversation, images in zip(
-                    examples["conversations"], examples["image"], strict=True
+                for conversation, images, reasoning_effort in zip(
+                    examples["conversations"],
+                    examples["image"],
+                    examples.get(
+                        "reasoning_effort", [None] * len(examples["conversations"])
+                    ),
+                    strict=True,
                 )
             ]
             return {name: [sample[name] for sample in samples] for name in samples[0]}
@@ -413,13 +419,21 @@ def build_training_dataset(
                 **examples,
             )
 
+        if is_vlm:
+            for name, dtype in (
+                ("input_ids", torch.int32),
+                ("loss_mask", torch.bool),
+                ("attention_mask", torch.bool),
+            ):
+                processed[name] = [value.to(dtype) for value in processed[name]]
         return processed
 
     # Process dataset only once
     if cache_dir and cache_key:
         load_from_cache_file = True
         os.makedirs(cache_dir, exist_ok=True)
-        cache_file_name = os.path.join(cache_dir, f"{cache_key}.pkl")
+        error_suffix = ".errors" if capture_errors else ""
+        cache_file_name = os.path.join(cache_dir, f"{cache_key}{error_suffix}.arrow")
         print(f"dataset is cached at {cache_file_name}")
     elif cache_dir is None and cache_key is None:
         load_from_cache_file = False
@@ -444,15 +458,18 @@ def build_training_dataset(
         batch_size = 1000  # default for conversations
     map_function = preprocess_function
     map_kwargs = {}
-    if multimodal:
+    # Fix on-disk types instead of relying on Arrow's per-batch inference.
+    if not is_vlm or multimodal:
         features = {
-            name: DatasetList(DatasetList(Value("int64")))
-            for name in ("input_ids", "loss_mask", "attention_mask")
+            "input_ids": DatasetList(DatasetList(Value("int32"))),
+            "loss_mask": DatasetList(DatasetList(Value("bool"))),
+            "attention_mask": DatasetList(DatasetList(Value("bool"))),
         }
-        features["vision"] = {
-            "image_paths": DatasetList(Value("string")),
-            "prompt_ids": DatasetList(Value("int64")),
-        }
+        if multimodal:
+            features["vision"] = {
+                "image_paths": DatasetList(Value("string")),
+                "prompt_ids": DatasetList(Value("int32")),
+            }
         if capture_errors:
             features.update(
                 source_index=Value("int64"), preprocessing_error=Value("string")
@@ -534,6 +551,8 @@ def _project_jsonl(path, columns, source_identity, multimodal=False):
                 raise ValueError(f"Expected a JSON object at {path}:{line_number}")
             if multimodal:
                 record["image"] = image_paths(record.get("image"))
+                if "reasoning_effort" in columns:
+                    record.setdefault("reasoning_effort", None)
                 if "image_id" in columns:
                     ids = record.get("image_id")
                     record["image_id"] = (
@@ -576,6 +595,7 @@ def load_training_json(data_files, *, columns=None, cache_dir=None, multimodal=F
             ),
             "image": DatasetList(Value("string")),
             "image_id": DatasetList(Value("string")),
+            "reasoning_effort": Value("string"),
         }
         columns = tuple(schema) if columns is None else tuple(columns)
         if (
@@ -583,7 +603,8 @@ def load_training_json(data_files, *, columns=None, cache_dir=None, multimodal=F
             or set(columns) - schema.keys()
         ):
             raise ValueError(
-                "Multimodal JSONL projection needs conversations and image, with optional image_id"
+                "Multimodal JSONL projection needs conversations and image, "
+                "with optional image_id and reasoning_effort"
             )
         features = Features({name: schema[name] for name in columns})
     if columns is None:

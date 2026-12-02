@@ -198,3 +198,25 @@ def test_full_model_generation_and_export(tmp_path):
         ]
         == actual["generated_ids"]
     )
+
+
+@pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA FlexAttention regression")
+def test_flex_mla_non_power_of_two_query_head_matches_sdpa():
+    from torch.nn.functional import scaled_dot_product_attention
+    from legospec.modeling.draft.backbone.attention.backends.flex import (
+        compile_friendly_flex_attention, flex_kernel_options,
+    )
+
+    torch.manual_seed(42)
+    query = torch.randn(1, 32, 64, 192, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    key = torch.randn(1, 32, 128, 192, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    value = torch.randn(1, 32, 128, 128, device="cuda", dtype=torch.bfloat16, requires_grad=True)
+    actual = compile_friendly_flex_attention(query, key, value, scale=192**-0.5,
+        kernel_options=flex_kernel_options("TRITON"))
+    expected = scaled_dot_product_attention(query, key, value, scale=192**-0.5)
+    torch.testing.assert_close(actual, expected, atol=0.02, rtol=0.04)
+    probe = torch.randn_like(actual)
+    actual_grad = torch.autograd.grad(actual, (query, key, value), probe, retain_graph=True)
+    expected_grad = torch.autograd.grad(expected, (query, key, value), probe)
+    for grad, reference in zip(actual_grad, expected_grad):
+        torch.testing.assert_close(grad, reference, atol=0.04, rtol=0.06)

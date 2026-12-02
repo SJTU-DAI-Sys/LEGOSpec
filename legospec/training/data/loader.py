@@ -69,20 +69,19 @@ def _build_processed_dataset(
         if multimodal
         else None
     )
-    columns_key = f"-columns={columns!r}" if columns is not None else ""
-    if multimodal:
-        stat = Path(train_data_path).stat()
-        columns_key += f"-multimodal-v1-{stat.st_size}-{stat.st_mtime_ns}"
-    cache_key = hashlib.md5(
-        f"{train_data_path}-{args.max_length}-{args.chat_template}-{args.target_model_path}-preformatted={args.is_preformatted}{columns_key}".encode()
-    ).hexdigest()
     raw_dataset = load_training_json(
         train_data_path,
         columns=columns,
         multimodal=multimodal,
         cache_dir=os.path.join(args.cache_dir, cache_namespace, "raw_dataset"),
     )
-    return build_training_dataset(
+    columns_key = f"-columns={columns!r}" if columns is not None else ""
+    if multimodal:
+        columns_key += f"-multimodal={raw_dataset._fingerprint}"
+    cache_key = hashlib.md5(
+        f"{train_data_path}-{args.max_length}-{args.chat_template}-{args.target_model_path}-preformatted={args.is_preformatted}{columns_key}".encode()
+    ).hexdigest()
+    dataset = build_training_dataset(
         dataset=raw_dataset,
         tokenizer=tokenizer,
         multimodal=multimodal,
@@ -93,7 +92,39 @@ def _build_processed_dataset(
         cache_dir=os.path.join(args.cache_dir, cache_namespace, "processed_dataset"),
         cache_key=cache_key,
         num_proc=args.build_dataset_num_proc if num_proc is None else int(num_proc),
+        capture_errors=multimodal,
     )
+    if multimodal:
+        import json
+
+        errors = {
+            item["values"]: item["counts"]
+            for item in dataset.data.column("preprocessing_error").value_counts().to_pylist()
+        }
+        unexpected = {
+            error: count for error, count in errors.items()
+            if error and not error.startswith("ValueError: Expanded multimodal dialogue has ")
+        }
+        if unexpected:
+            raise ValueError(f"Multimodal preprocessing failed: {unexpected}")
+        report = {
+            "source": train_data_path,
+            "max_length": args.max_length,
+            "raw_rows": len(dataset),
+            "kept_rows": errors.get("", 0),
+            "excluded_over_length": sum(count for error, count in errors.items() if error),
+            "errors": {error: count for error, count in errors.items() if error},
+        }
+        report_path = Path(args.cache_dir) / cache_namespace / f"preprocessing_{cache_key}.json"
+        report_path.parent.mkdir(parents=True, exist_ok=True)
+        report_path.write_text(json.dumps(report, indent=2) + "\n")
+        print(f"Multimodal preprocessing: {report_path}: {report['kept_rows']}/{report['raw_rows']} kept")
+        dataset = dataset.filter(
+            lambda errors: [not error for error in errors],
+            input_columns=["preprocessing_error"],
+            batched=True,
+        )
+    return dataset
 
 
 def _has_valid_anchor_supervision(value, *, block_size: int) -> bool:
@@ -150,7 +181,7 @@ def build_train_dataloader(
     train_data_path = train_data_path or args.train_data_path
     if not train_data_path:
         raise ValueError("A training data path is required.")
-    dataset = None
+    dataloader = None
     if dist.get_rank() == 0:
         dataset = _build_processed_dataset(
             args,
@@ -159,8 +190,12 @@ def build_train_dataloader(
             cache_namespace=cache_namespace,
             num_proc=num_proc,
         )
+        dataloader = _prepare_dataloader(
+            args, dataset, train_data_path=train_data_path
+        )
+    # Publish supervision-filter indices before other ranks open their cache.
     dist.barrier()
-    if dataset is None:
+    if dataloader is None:
         dataset = _build_processed_dataset(
             args,
             tokenizer,
@@ -168,7 +203,10 @@ def build_train_dataloader(
             cache_namespace=cache_namespace,
             num_proc=num_proc,
         )
-    return _prepare_dataloader(args, dataset, train_data_path=train_data_path)
+        dataloader = _prepare_dataloader(
+            args, dataset, train_data_path=train_data_path
+        )
+    return dataloader
 
 
 def build_validation_loader(args, tokenizer):

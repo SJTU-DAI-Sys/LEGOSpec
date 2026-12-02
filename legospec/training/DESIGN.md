@@ -22,6 +22,8 @@ Full restoration includes optimizer, scheduler, FP32 master parameters, per-rank
 - `data/planning.py`: cost estimates, balanced microsteps, token windows, and target workload planning.
 - `data/prefetch.py`: ordered CPU batch prefetch and optional single-batch CUDA H2D prefetch.
 
+Rank 0 finishes tokenization and supervision filtering before releasing other ranks to read the shared dataset caches.
+
 General tokenization and disk formats belong to `legospec/data`.
 
 ## Target supervision

@@ -24,7 +24,9 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--multimodal", action="store_true")
     parser.add_argument("--enable-thinking", action="store_true")
-    parser.add_argument("--reasoning-effort", choices=("low", "medium", "high"))
+    parser.add_argument(
+        "--reasoning-effort", choices=("low", "medium", "high", "xhigh")
+    )
 
 
 def engine_options(args, *, speculative: bool) -> dict:

@@ -64,3 +64,14 @@ their respective timing and acceptance metrics.
 
 Each linked guide contains the commands, configuration examples, and output
 descriptions for that feature.
+
+## Citation
+
+```bibtex
+@article{wang2026legospec,
+  title={LEGOSpec: A Composable and Efficient Framework for Speculative Draft Design and Training},
+  author={Wang, Hanzhen and Xu, Jiaming and Dai, Guohao},
+  journal={arXiv preprint arXiv:2611.33004},
+  year={2026}
+}
+```

@@ -32,11 +32,15 @@ The command uses `scripts/train/composable.yaml`. Pass another YAML path to use 
 bash scripts/train/run_training_composable.sh --learning-rate 0.0003
 ```
 
+
+
 ## Execution mode
 
 - `training_mode: legacy`: padded execution.
 - `training_mode: optimized`: packed contexts and cost-based batch planning. Supported offline runs also use selective cache reads and CPU prefetch.
 - `schedule_window_updates` determines the lookahead window.
+
+
 
 ## Checkpoints
 
@@ -57,13 +61,3 @@ If `train_data_columns` is explicit, include `conversations` and `image`.
 ## Reasoning effort
 
 `reasoning_effort` is separate from images. It records the thinking mode used to generate that row's stored answer, for text-only and image rows. Qwen3.8 accepts `medium` or `xhigh`. A missing value uses the chat-template default, which is `medium` for `qwen3.8`. If `train_data_columns` is explicit and rows carry this field, include `reasoning_effort`.
-
-## Held-out validation
-
-Set `val_data_path` to a separate conversation JSONL and `val_interval: 1000` in `arguments`. Validation supports collocated online training, including multimodal targets.
-
-It runs before training, at the configured optimizer-step interval, at epoch boundaries, and at the end. Results go to `validation.jsonl` in the run output directory and W&B `val/*`.
-
-`val/teacher_forced_expected_accept_len` includes the anchor and measures teacher-forced distributions. Use the [inference benchmark](../eval/README.md#benchmark-evaluation) to measure generation acceptance.
-
-OPD is [deferred](../../development/README.md).

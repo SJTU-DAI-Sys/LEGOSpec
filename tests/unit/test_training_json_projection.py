@@ -74,6 +74,26 @@ class TrainingJsonProjectionTest(unittest.TestCase):
     def test_standard_loader_preserves_columns(self):
         check_standard_loader_preserves_columns(self.path)
 
+    def test_projection_preserves_assistant_termination_and_reasoning(self):
+        path = self.path / "truncated.jsonl"
+        rows = [{
+            "conversations": [
+                {"role": "user", "content": "Question"},
+                {"role": "assistant", "content": content,
+                 "reasoning_content": "Existing reasoning", "thinking": "Existing reasoning",
+                 "finish_reason": finish, "usage": {"completion_tokens": 8192}},
+            ],
+            "reasoning_effort": "high",
+        } for finish, content in [("stop", "Answer"), ("length", ""), ("length", "Partial answer")]]
+        write_records(path, rows)
+        raw = load_training_json(
+            path, columns=["conversations", "reasoning_effort"],
+            cache_dir=str(self.path / "raw"),
+        )
+        for expected, actual in zip(rows, raw, strict=True):
+            self.assertEqual(actual["reasoning_effort"], expected["reasoning_effort"])
+            self.assertEqual(actual["conversations"][-1], expected["conversations"][-1])
+
     def test_projection_rejects_missing_payload_instead_of_skipping(self):
         path = self.path / "invalid.jsonl"
         write_records(path, [{"category": "chat"}])

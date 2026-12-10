@@ -40,6 +40,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--top-p", type=float)
     parser.add_argument("--top-k", type=int)
     parser.add_argument("--repetition-penalty", type=float)
+    parser.add_argument("--presence-penalty", type=float)
+    parser.add_argument("--min-p", type=float)
+    parser.add_argument("--keep-special-tokens", action="store_true",
+                        help="Preserve special reasoning delimiters for the server reasoning parser.")
     parser.add_argument("--max-tokens", type=int, default=32768)
     parser.add_argument("--request-timeout", type=float, default=600.0)
     parser.add_argument("--enable-thinking", action="store_true")
@@ -51,6 +55,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Read local image paths from the image field and populate user <image> markers.",
     )
     parser.add_argument("--reasoning-effort", help="Request a fixed reasoning effort.")
+    parser.add_argument("--tool-executor", help="Explicit Python module:callable taking (name, arguments).")
+    parser.add_argument("--max-tool-rounds", type=int, default=8)
     parser.add_argument("--seed", type=int, help="Base seed for per-turn sampling.")
     parser.add_argument(
         "--max-thinking-tokens", type=int,
@@ -58,7 +64,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
              "--max-tokens then caps the final answer.",
     )
     parser.add_argument("--tokenizer-path", help="Local chat tokenizer for native SGLang generation.")
+    parser.add_argument("--context-length", type=int, help="Text context budget; preserve history and save the generated prefix when full.")
+    parser.add_argument("--trust-remote-code", action="store_true")
     args = parser.parse_args(argv)
+    if args.max_tool_rounds < 0:
+        parser.error("--max-tool-rounds must be nonnegative")
     if args.num_samples is not None and args.num_samples <= 0:
         parser.error("--num-samples must be positive")
     if args.concurrency <= 0:
@@ -71,6 +81,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         args.max_thinking_tokens <= 0 or not args.enable_thinking or args.is_gpt_oss
     ):
         parser.error("--max-thinking-tokens must be positive and requires --enable-thinking with a <think> model")
+    if args.context_length is not None and (args.context_length <= 0 or args.multimodal or args.max_thinking_tokens is not None):
+        parser.error("--context-length requires a positive budget and text-only shared-budget chat generation")
     return args
 
 
@@ -127,16 +139,19 @@ def validate_record(value: Any, line_number: int, *, multimodal: bool = False) -
                 f"line {line_number}: message {index} is not an object"
             )
         role, content = message.get("role"), message.get("content")
-        if role not in {"system", "user", "assistant"}:
+        if role not in {"system", "user", "assistant", "tool"}:
             raise RegenerationError(
                 f"line {line_number}: message {index} has unsupported role {role!r}"
             )
-        if not isinstance(content, str) or not content.strip():
+        calls = message.get("tool_calls")
+        if content is None and role == "assistant" and (calls or message.get("reasoning_content")):
+            content = ""
+        if not isinstance(content, str) or (role in {"system", "user"} and not content.strip()):
             raise RegenerationError(
                 f"line {line_number}: message {index} content must be non-empty text"
             )
         user_count += role == "user"
-        normalized.append({"role": role, "content": content})
+        normalized.append(dict(message, content=content))
     if user_count == 0:
         raise RegenerationError(f"line {line_number}: conversation has no user turn")
     record = {
@@ -145,6 +160,9 @@ def validate_record(value: Any, line_number: int, *, multimodal: bool = False) -
         "source": value["source"],
         "category": value.get("category"),
     }
+    if "tools" in value:
+        tools = value["tools"]
+        record["tools"] = json.loads(tools) if isinstance(tools, str) else tools
     if multimodal:
         image = value.get("image")
         paths = [image] if isinstance(image, str) else image if image is not None else []
@@ -223,15 +241,24 @@ def query_kwargs(
     }
     if getattr(args, "multimodal", False) and not args.enable_thinking:
         kwargs["extra_body"].pop("chat_template_kwargs")
+    if getattr(args, "keep_special_tokens", False):
+        kwargs["extra_body"]["skip_special_tokens"] = False
     if args.top_p is not None:
         kwargs["top_p"] = args.top_p
     if args.repetition_penalty is not None:
-        kwargs["presence_penalty"] = args.repetition_penalty
+        kwargs["extra_body"]["repetition_penalty"] = args.repetition_penalty
+    if getattr(args, "presence_penalty", None) is not None:
+        kwargs["presence_penalty"] = args.presence_penalty
+    if getattr(args, "min_p", None) is not None:
+        kwargs["extra_body"]["min_p"] = args.min_p
     if args.top_k is not None:
         kwargs["extra_body"]["top_k"] = args.top_k
     effort = getattr(args, "reasoning_effort", None)
     if effort is not None or args.is_gpt_oss:
         kwargs["reasoning_effort"] = effort if effort is not None else reasoning_effort()
+        kwargs["extra_body"].setdefault("chat_template_kwargs", {}).update(
+            reasoning_effort=kwargs["reasoning_effort"], preserve_thinking=True
+        )
     return kwargs
 
 
@@ -257,6 +284,15 @@ def image_message(message, paths, *, native):
 
 
 @lru_cache(maxsize=1)
+def context_tokenizer(path, trust_remote_code):
+    from transformers import AutoTokenizer
+
+    return AutoTokenizer.from_pretrained(
+        path, local_files_only=True, trust_remote_code=trust_remote_code,
+    )
+
+
+@lru_cache(maxsize=1)
 def budget_tokenizer(path):
     from transformers import AutoTokenizer
 
@@ -278,11 +314,9 @@ def generate_budgeted(args, client, history, images, seed):
     close = tokenizer.convert_tokens_to_ids("</think>")
     eos = {tokenizer.eos_token_id, tokenizer.convert_tokens_to_ids("<|im_end|>")}
     sampling = {"temperature": args.temperature, "no_stop_trim": True}
-    for name in ("top_p", "top_k"):
+    for name in ("top_p", "top_k", "min_p", "presence_penalty", "repetition_penalty"):
         if (value := getattr(args, name)) is not None:
             sampling[name] = value
-    if args.repetition_penalty is not None:
-        sampling["presence_penalty"] = args.repetition_penalty
 
     def generate(input_ids, limit, **params):
         response = client.post("/generate", json={
@@ -316,79 +350,114 @@ def generate_budgeted(args, client, history, images, seed):
     }
 
 
-def regenerate_record(
-    args: argparse.Namespace, server_address: str, record: dict[str, Any]
-) -> dict[str, Any]:
+def regenerate_record(args, server_address, record):
     from contextlib import ExitStack
+    from legospec.inference.tools import chat_message, load_tool_executor, run_tool_loop
 
-    native = getattr(args, "max_thinking_tokens", None) is not None
+    native = args.max_thinking_tokens is not None
+    tools = record.get("tools")
     media = record.get("image", [])
     paths = iter([media] if isinstance(media, str) else media)
-    images = []
-    regenerated, history = [], []
-    seed_base = getattr(args, "seed", None)
+    images, regenerated, history = [], [], []
+    seed_base = args.seed
+    context_status = {}
     try:
+        executor = load_tool_executor(args.tool_executor)
+        tool_trace = bool(tools) or any(turn["role"] == "tool" or turn.get("tool_calls") for turn in record["conversations"])
+        if native and tool_trace:
+            raise RegenerationError("Tool calls use the shared --max-tokens budget; omit --max-thinking-tokens")
+        turns = list(record["conversations"])
+        if tool_trace:
+            # Regenerate only the continuation; old tool outputs belong to their observed calls.
+            if turns[-1]["role"] == "assistant":
+                turns.pop()
+            prefix, turns = turns[:-1], turns[-1:]
+            regenerated.extend(prefix)
+            for turn in prefix:
+                request, new_images = image_message(turn, paths, native=native) if args.multimodal else (turn, [])
+                images.extend(new_images)
+                history.append(chat_message(request))
         with ExitStack() as stack:
             if native:
                 import httpx
-
-                client = stack.enter_context(httpx.Client(
-                    base_url=server_address, timeout=args.request_timeout,
-                ))
+                client = stack.enter_context(httpx.Client(base_url=server_address, timeout=args.request_timeout))
             else:
                 from openai import OpenAI
-
-                client = stack.enter_context(OpenAI(
-                    base_url=f"{server_address}/v1", api_key="None",
-                ))
-
-            for index, message in enumerate(record["conversations"]):
+                client = stack.enter_context(OpenAI(base_url=f"{server_address}/v1", api_key="None"))
+            for index, message in enumerate(turns):
                 if message["role"] == "assistant":
                     continue
                 regenerated.append(message)
-                if getattr(args, "multimodal", False):
-                    request_message, new_images = image_message(message, paths, native=native)
-                    images.extend(new_images)
-                else:
-                    request_message = message
-                history.append(request_message)
-                if message["role"] != "user":
+                request, new_images = image_message(message, paths, native=native) if args.multimodal else (message, [])
+                images.extend(new_images)
+                history.append(chat_message(request))
+                if message["role"] not in {"user", "tool"}:
                     continue
+                def context_budget(messages):
+                    tokenizer = context_tokenizer(args.tokenizer_path or args.model, args.trust_remote_code)
+                    options = dict(tokenize=True, add_generation_prompt=True,
+                                   enable_thinking=args.enable_thinking,
+                                   reasoning_effort=args.reasoning_effort, preserve_thinking=True)
+                    if tools is not None:
+                        options["tools"] = tools
+                    return args.context_length - len(tokenizer.apply_chat_template(messages, **options))
                 seed = None
                 if seed_base is not None:
                     key = json.dumps((seed_base, record["id"], index)).encode()
                     seed = int.from_bytes(hashlib.blake2b(key, digest_size=4).digest(), "big") & 0x7FFFFFFE
-                if native:
-                    assistant = generate_budgeted(args, client, history, images, seed)
-                    history.append({
-                        "role": assistant["role"], "content": assistant["content"],
-                        "reasoning_content": assistant["reasoning_content"],
-                    })
-                else:
-                    kwargs = query_kwargs(args, history)
+                def generate(messages, remaining, seed=seed):
+                    if native:
+                        return generate_budgeted(args, client, messages, images, seed)
+                    kwargs = query_kwargs(args, messages, max_tokens=remaining)
+                    if tools is not None:
+                        kwargs["tools"] = tools
                     if seed is not None:
                         kwargs["seed"] = seed
                     response = client.chat.completions.create(**kwargs)
-                    response_message = response.choices[0].message
-                    content = getattr(response_message, "content", None)
-                    if not isinstance(content, str) or not content:
+                    choice = response.choices[0]
+                    response_message = choice.message
+                    content = getattr(response_message, "content", None) or ""
+                    thinking = getattr(response_message, "reasoning_content", None) if args.is_reasoning_model else None
+                    calls = getattr(response_message, "tool_calls", None)
+                    if not content and not thinking and not calls and choice.finish_reason != "length":
                         raise RegenerationError("server returned an empty assistant response")
-                    assistant = {"role": "assistant", "content": content}
-                    if args.is_reasoning_model:
-                        thinking = getattr(response_message, "reasoning_content", None)
-                        if thinking is not None:
-                            assistant["thinking"] = thinking
-                    history.append(assistant)
-                regenerated.append(assistant)
-        return {**record, "conversations": regenerated}
+                    assistant = {"role": "assistant", "content": content, "finish_reason": choice.finish_reason}
+                    if thinking is not None:
+                        assistant.update(thinking=thinking, reasoning_content=thinking)
+                    if calls:
+                        assistant["tool_calls"] = [call if isinstance(call, dict) else call.model_dump() for call in calls]
+                    if response.usage is not None:
+                        assistant["usage"] = response.usage.model_dump()
+                    return assistant
+                events, reason = run_tool_loop(
+                    generate, history, tools=tools, executor=executor,
+                    max_tool_rounds=args.max_tool_rounds, max_new_tokens=args.max_tokens,
+                    context_budget=context_budget if args.context_length is not None else None,
+                )
+                regenerated.extend(events)
+                history.extend(chat_message(event) for event in events)
+                if args.context_length is not None and events:
+                    usage = events[-1].get("usage", {})
+                    if usage.get("prompt_tokens", 0) + usage.get("completion_tokens", 0) >= args.context_length:
+                        reason = "context_length"
+                if reason == "context_length" and not events:
+                    regenerated.pop()
+                    if not any(turn["role"] == "assistant" for turn in regenerated):
+                        raise RegenerationError("PromptExceedsContext: prompt exceeds context budget")
+                if reason == "length" and not tool_trace:
+                    reason = "stop"
+                if reason != "stop":
+                    context_status = {"generation_stop_reason": reason,
+                                      "unanswered_messages": [turn for turn in turns[index + (1 if events else 0):] if turn["role"] != "assistant"]}
+                    break
+        result = {**record, "conversations": regenerated, **context_status}
+        if args.reasoning_effort is not None:
+            result["reasoning_effort"] = args.reasoning_effort
+        return result
     except Exception as exc:
-        return {
-            "id": record["id"],
-            "source": record["source"],
-            "category": record["category"],
-            "error_type": type(exc).__name__,
-            "error": str(exc),
-        }
+        return {"id": record["id"], "source": record["source"], "category": record.get("category"),
+                "error_type": "PromptExceedsContext" if str(exc).startswith("PromptExceedsContext") else type(exc).__name__,
+                "error": str(exc)}
 
 
 def check_server(args: argparse.Namespace, server_address: str) -> tuple[bool, str]:
@@ -428,10 +497,12 @@ def regenerate(args: argparse.Namespace) -> dict[str, Any]:
         raise RegenerationError(
             f"output or error file exists; use --resume or choose another path: {output_path}"
         )
-    processed = load_processed_ids([output_path, error_path]) if args.resume else set()
+    processed = load_processed_ids([output_path]) if args.resume else set()
 
     if getattr(args, "max_thinking_tokens", None) is not None:
         budget_tokenizer(getattr(args, "tokenizer_path", None) or args.model)
+    if args.context_length is not None:
+        context_tokenizer(args.tokenizer_path or args.model, args.trust_remote_code)
     servers = [normalize_server_address(address) for address in args.server_address]
     valid_servers = []
     for server in servers:

@@ -42,6 +42,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     model.add_argument("--model-download-dir")
     data = parser.add_argument_group("data")
     data.add_argument("--data-path", required=True)
+    data.add_argument("--data-columns", nargs="+", help="Project selected JSONL fields; use input_ids generated_ids for native traces.")
     data.add_argument(
         "--output-path",
         help="Required output directory for the completed hidden cache.",

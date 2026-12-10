@@ -153,7 +153,7 @@ def load_text_model_config(
         cache_dir=cache_dir,
         trust_remote_code=trust_remote_code,
     )
-    if is_qwen35_model_type(raw_config.get("model_type")):
+    if is_qwen35_model_type(raw_config.get("model_type")) or raw_config.get("model_type") == "qwen4_moe":
         return _qwen35_text_dict_to_qwen3_config(raw_config)
 
     config = AutoConfig.from_pretrained(

@@ -327,13 +327,12 @@ def plan_capture_indices(
 
 
 def run_generation(args, metrics):
-    from datasets import load_dataset
     from transformers import AutoTokenizer
 
     from legospec.args import SGLangBackendArgs
     from legospec.data import build_training_dataset
     from legospec.data.dataset import load_image_processor, load_training_json
-    from legospec.distributed import destroy_distributed, get_dp_group, init_distributed
+    from legospec.distributed import destroy_distributed, get_dp_group, get_tp_group, init_distributed
     from legospec.modeling.config_utils import load_text_model_config
     from legospec.modeling.target import get_training_target_model
     from legospec.modeling.target.adapters.base import get_model_adapter
@@ -352,6 +351,8 @@ def run_generation(args, metrics):
     init_distributed(timeout=args.dist_timeout, tp_size=args.tp_size)
     rank = dist.get_rank(get_dp_group())
     world = dist.get_world_size(get_dp_group())
+    tp_group = get_tp_group()
+    is_writer = dist.get_rank(tp_group) == 0
     root = Path(args.output_path)
     root.mkdir(parents=True, exist_ok=True)
     cpu_group = dist.new_group(backend="gloo")
@@ -368,9 +369,10 @@ def run_generation(args, metrics):
         )
         args.capture_hidden_size = text_config.hidden_size
         args.separate_final = not args.recompute_gemma4_final_norm
-        contract = "decoder_outputs_pre_final_norm_v1"
+        contract = adapter.context_feature_contract
         header = {
             "input_identity": identity,
+            **({"data_columns": args.data_columns} if args.data_columns is not None else {}),
             "model": args.target_model_path,
             "layers": args.capture_layer_ids,
             "max_length": args.max_length,
@@ -385,7 +387,7 @@ def run_generation(args, metrics):
         if args.recompute_gemma4_final_norm:
             header["recompute_gemma4_final_norm"] = True
         header_path = root / "capture_identity.json"
-        if rank == 0:
+        if dist.get_rank() == 0:
             if header_path.exists():
                 assert args.resume and json.loads(header_path.read_text()) == header, (
                     "Resume identity mismatch"
@@ -407,7 +409,9 @@ def run_generation(args, metrics):
         tokenizer = (
             processor.tokenizer
             if multimodal
-            else AutoTokenizer.from_pretrained(args.target_model_path)
+            else AutoTokenizer.from_pretrained(
+                args.target_model_path, trust_remote_code=args.trust_remote_code
+            )
         )
         if tokenizer.pad_token_id is None:
             tokenizer.pad_token_id = tokenizer.eos_token_id
@@ -438,14 +442,12 @@ def run_generation(args, metrics):
             trust_remote_code=args.trust_remote_code,
             **kwargs,
         )
-        raw = (
-            load_training_json(
-                args.data_path,
-                multimodal=True,
-                cache_dir=str(Path(args.cache_dir) / "raw_dataset"),
-            )
-            if multimodal
-            else load_dataset("json", data_files=args.data_path)["train"]
+        columns = args.data_columns
+        native_trace = columns is not None and {"input_ids", "generated_ids"} <= set(columns)
+        raw = load_training_json(
+            args.data_path, columns=columns, multimodal=multimodal,
+            expected_model=args.target_model_path if native_trace else None,
+            cache_dir=str(Path(args.cache_dir) / "raw_dataset"),
         )
         if args.num_samples is not None:
             raw = raw.select(range(min(len(raw), args.num_samples)))
@@ -457,6 +459,7 @@ def run_generation(args, metrics):
                     "chat_template": args.chat_template,
                     "model": args.target_model_path,
                     "preformatted": args.is_preformatted,
+                    "data_columns": args.data_columns,
                     "num_samples": args.num_samples,
                     **({"multimodal": True} if multimodal else {}),
                 },
@@ -487,8 +490,11 @@ def run_generation(args, metrics):
         (start, end) = contiguous_range(len(processed), rank, world)
         from legospec.data.hidden_cache import StreamTarSink
 
-        sink = StreamTarSink(args, root, identity, rank, metrics)
-        if args.recompute_gemma4_final_norm:
+        sink = StreamTarSink(args, root, identity, rank, metrics) if is_writer else None
+        done = [sink.done if is_writer else None]
+        dist.broadcast_object_list(done, src=dist.get_global_rank(tp_group, 0), group=tp_group)
+        completed_indices = done[0]
+        if is_writer and args.recompute_gemma4_final_norm:
             check_capture_space(
                 root,
                 processed,
@@ -496,7 +502,7 @@ def run_generation(args, metrics):
                 len(args.capture_layer_ids),
                 args.capture_hidden_size,
             )
-        pipeline = Pipeline(args, sink, metrics)
+        pipeline = Pipeline(args, sink, metrics) if is_writer else None
         pending = []
         captured = 0
 
@@ -518,9 +524,10 @@ def run_generation(args, metrics):
                     }
                 with metrics.time("target_host_total"):
                     output = target.generate_training_data(**gpu, return_logits=False)
-            pipeline.submit(output, records)
+            if is_writer:
+                pipeline.submit(output, records)
             captured += len(records)
-            if captured % 64 < len(records):
+            if is_writer and captured % 64 < len(records):
                 print(
                     f"[rank {rank}] captured {captured}/{len(indices)}; queued={pipeline.work.qsize()}",
                     flush=True,
@@ -546,7 +553,7 @@ def run_generation(args, metrics):
                 )
         pending_tokens = 0
         for index in indices:
-            if index in sink.done:
+            if index in completed_indices:
                 continue
             with metrics.time("dataset_read"):
                 row = processed[index]
@@ -578,8 +585,9 @@ def run_generation(args, metrics):
                 pending = []
                 pending_tokens = 0
         capture(pending)
-        with metrics.time("writer_drain"):
-            pipeline.finish()
+        if is_writer:
+            with metrics.time("writer_drain"):
+                pipeline.finish()
         metrics.capture_end = time.perf_counter()
         print(f"[rank {rank}] capture drained; waiting for finalization", flush=True)
         dist.barrier(group=cpu_group)
@@ -598,9 +606,11 @@ def run_generation(args, metrics):
             "compressed": False,
         }
         run_metadata["context_feature_contract"] = contract
+        if args.data_columns is not None:
+            run_metadata["data_columns"] = args.data_columns
         if args.recompute_gemma4_final_norm:
             run_metadata["recompute_gemma4_final_norm"] = True
-        if rank == 0:
+        if dist.get_rank() == 0:
             print("[rank 0] finalization started", flush=True)
             from legospec.data.hidden_cache import finalize
 

@@ -128,7 +128,9 @@ def generate(
                 if terminal or len(generated) >= max_new_tokens:
                     break
                 position += 1 + accepted
-                cache.crop(position)
+                rejected = cache.get_seq_length() - position
+                if rejected:
+                    cache.crop(-rejected)
                 if next_anchor not in eos_ids:
                     draft.commit(
                         state,

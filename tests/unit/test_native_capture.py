@@ -321,7 +321,7 @@ def test_same_factory_serves_packed_collection_and_padded_training(native_module
 def test_offline_collector_uses_shared_loader_and_distributed_setup(
     tmp_path, model_type
 ):
-    import datasets
+    import legospec.data.dataset as data_module
     from transformers import AutoTokenizer
 
     import legospec.args as arguments
@@ -334,6 +334,8 @@ def test_offline_collector_uses_shared_loader_and_distributed_setup(
     data.write_text("[]")
     config = SimpleNamespace(model_type=model_type, num_hidden_layers=4, hidden_size=4)
     args = SimpleNamespace(
+        data_columns=None,
+        cache_dir=str(tmp_path / "cache"),
         target_model_path="fixture",
         model_download_dir="model-cache",
         trust_remote_code=True,
@@ -371,8 +373,8 @@ def test_offline_collector_uses_shared_loader_and_distributed_setup(
             target_api, "get_training_target_model", return_value=object()
         ) as load,
         patch.object(
-            datasets,
-            "load_dataset",
+            data_module,
+            "load_training_json",
             side_effect=RuntimeError("stop after construction"),
         ),
     ):

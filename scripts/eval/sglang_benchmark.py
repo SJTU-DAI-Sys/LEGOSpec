@@ -36,6 +36,8 @@ def request_batches(
             for record, history, turns in zip(group, histories, questions, strict=True):
                 if turn >= len(turns):
                     continue
+                if history and history[-1]["role"] == "assistant" and history[-1].get("tool_calls"):
+                    continue
                 if turns[turn] is not None:
                     history.append({"role": "user", "content": turns[turn]})
                 batch.append(
@@ -50,12 +52,14 @@ def request_batches(
                             images=record.get("image"),
                             enable_thinking=enable_thinking,
                             reasoning_effort=reasoning_effort,
+                            tools=record.get("tools"),
                         ),
                         "image_data": record.get("image"),
-                        "messages": history,
+                        "messages": history, "tools": record.get("tools"),
                     }
                 )
-            yield batch
+            if batch:
+                yield batch
 
 
 def replay_batches(rows):
@@ -71,7 +75,7 @@ def replay_batches(rows):
         ]
 
 
-def evaluate_batches(engine, batches, sampling, *, output, warmup):
+def evaluate_batches(engine, batches, sampling, *, output, warmup, tokenizer=None):
     """Persist native responses and one elapsed time per blocking API batch."""
     output = Path(output)
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -95,9 +99,9 @@ def evaluate_batches(engine, batches, sampling, *, output, warmup):
             results, elapsed = generate_batch(engine, ids, sampling, **media)
             for row, result in zip(batch, results, strict=True):
                 if "messages" in row:
-                    row["messages"].append(
-                        {"role": "assistant", "content": result["text"]}
-                    )
+                    from legospec.inference.sglang import decode_assistant
+                    message = decode_assistant(tokenizer, row["input_ids"], result, tools=row.get("tools")) if tokenizer is not None else {"role": "assistant", "content": result["text"]}
+                    row["messages"].append(message)
                 saved = {
                     key: row[key]
                     for key in ("id", "turn", "category", "input_ids", "image_data")
@@ -159,12 +163,16 @@ def run_phase(
     from transformers import AutoTokenizer
 
     if replay_path is None:
-        tokenizer = AutoTokenizer.from_pretrained(options["model_path"])
+        tokenizer = AutoTokenizer.from_pretrained(
+            options["model_path"], trust_remote_code=options["trust_remote_code"]
+        )
         processor = None
-        if options.get("enable_multimodal"):
-            from legospec.data.dataset import load_image_processor
+        if options.get("enable_multimodal") and type(tokenizer).__name__ != "Qwen4Tokenizer":
+            from transformers import AutoProcessor
 
-            processor = load_image_processor(options["model_path"])
+            processor = AutoProcessor.from_pretrained(
+                options["model_path"], trust_remote_code=options["trust_remote_code"]
+            )
         batches = request_batches(
             records,
             tokenizer,
@@ -177,7 +185,10 @@ def run_phase(
         batches = replay_batches(read_rows(replay_path))
     engine = sgl.Engine(**options)
     try:
-        evaluate_batches(engine, batches, sampling, output=output, warmup=warmup)
+        evaluate_batches(
+            engine, batches, sampling, output=output, warmup=warmup,
+            tokenizer=tokenizer if replay_path is None else None,
+        )
     finally:
         engine.shutdown()
 
@@ -211,7 +222,9 @@ def main():
     if str(dataset) in LENGTH_FILTERED:
         from transformers import AutoTokenizer
 
-        tokenizer = AutoTokenizer.from_pretrained(args.target_model)
+        tokenizer = AutoTokenizer.from_pretrained(
+            args.target_model, trust_remote_code=args.trust_remote_code
+        )
     records, provenance = load_records(
         dataset,
         dataset_path_file=args.dataset_path_file,

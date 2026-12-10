@@ -75,3 +75,16 @@ descriptions for that feature.
   year={2026}
 }
 ```
+
+## Qwen4 and tools
+
+Qwen4 uses the native SGLang target adapter and segment tokenizer for training,
+feature capture and DFlux inference. Follow [Qwen4 setup](docs/QWEN4_TRAINING.md)
+and the [SGLang wheel guide](integrations/sglang/README.md). The pinned release
+wheel is installed automatically by `uv sync --extra sglang`.
+
+Structured conversations preserve tool schemas, calls and replies. Engine-native
+`input_ids/generated_ids` traces support exact continuation-only supervision.
+[Native generation](scripts/eval/README.md#qwen4-tools) and
+[regeneration](scripts/data/README.md#regenerating-tool-continuations) accept an
+explicit Python executor and enforce shared token and tool-round budgets.

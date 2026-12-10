@@ -249,15 +249,17 @@ def load_records(
             messages = row["messages"]
             if (
                 not messages
-                or messages[-1]["role"] != "user"
+                or messages[-1]["role"] not in {"user", "tool"}
                 or any(
-                    m["role"] not in {"system", "user", "assistant"}
-                    or not isinstance(m["content"], str)
+                    m["role"] not in {"system", "user", "assistant", "tool"}
+                    or not (isinstance(m.get("content"), str) or (m["role"] == "assistant" and m.get("tool_calls")))
                     for m in messages
                 )
             ):
-                raise ValueError("messages must be text messages ending in a user turn")
+                raise ValueError("messages must be text/tool messages ending in a user or tool turn")
             record = {"messages": messages}
+            if "tools" in row:
+                record["tools"] = row["tools"]
         else:
             turns = (
                 row["turns"]

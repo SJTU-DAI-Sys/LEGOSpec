@@ -6,8 +6,7 @@ import json
 from legospec.inference.sglang import (
     add_arguments,
     engine_options,
-    generate_batch,
-    render_messages,
+    generate_conversation,
     sampling_options,
 )
 
@@ -15,7 +14,12 @@ from legospec.inference.sglang import (
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     add_arguments(parser)
-    parser.add_argument("--prompt", required=True)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--prompt")
+    source.add_argument("--messages", help="JSON file containing structured messages.")
+    parser.add_argument("--tools", help="JSON file containing OpenAI tool definitions.")
+    parser.add_argument("--tool-executor", help="Python module:callable taking (name, arguments).")
+    parser.add_argument("--max-tool-rounds", type=int, default=8)
     parser.add_argument(
         "--image",
         action="append",
@@ -29,27 +33,29 @@ def main():
     import sglang as sgl
     from transformers import AutoTokenizer
 
-    tokenizer = AutoTokenizer.from_pretrained(args.target_model)
-    processor = None
-    if args.multimodal:
-        from legospec.data.dataset import load_image_processor
-
-        processor = load_image_processor(args.target_model)
-    ids = render_messages(
-        tokenizer,
-        [{"role": "user", "content": args.prompt}],
-        processor=processor,
-        images=args.image,
-        enable_thinking=args.enable_thinking,
-        reasoning_effort=args.reasoning_effort,
+    tokenizer = AutoTokenizer.from_pretrained(
+        args.target_model, trust_remote_code=args.trust_remote_code
     )
+    processor = None
+    if args.multimodal and type(tokenizer).__name__ != "Qwen4Tokenizer":
+        from transformers import AutoProcessor
+
+        processor = AutoProcessor.from_pretrained(
+            args.target_model, trust_remote_code=args.trust_remote_code
+        )
+    from pathlib import Path
+    from legospec.inference.tools import load_tool_executor
+    messages = json.loads(Path(args.messages).read_text()) if args.messages else [{"role": "user", "content": args.prompt}]
+    tools = json.loads(Path(args.tools).read_text()) if args.tools else None
+    if args.max_tool_rounds < 0:
+        parser.error("--max-tool-rounds must be nonnegative")
     engine = sgl.Engine(**options)
     try:
-        results, elapsed = generate_batch(
-            engine,
-            [ids],
-            sampling_options(args),
-            image_data=[args.image] if args.image else None,
+        conversation = generate_conversation(
+            engine, tokenizer, messages, sampling_options(args), tools=tools,
+            executor=load_tool_executor(args.tool_executor), max_tool_rounds=args.max_tool_rounds,
+            processor=processor, images=args.image, enable_thinking=args.enable_thinking,
+            reasoning_effort=args.reasoning_effort, context_length=args.context_length,
         )
         print(
             json.dumps(
@@ -58,8 +64,9 @@ def main():
                     "mode": args.mode,
                     "sampling": sampling_options(args),
                     "engine": options,
-                    "elapsed_seconds": elapsed,
-                    "result": results[0],
+                    "elapsed_seconds": sum(trace["elapsed_seconds"] for trace in conversation["traces"]),
+                    "result": conversation["traces"][-1]["output"] if conversation["traces"] else None,
+                    **conversation,
                 },
                 ensure_ascii=False,
                 indent=2,

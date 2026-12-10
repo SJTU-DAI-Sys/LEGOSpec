@@ -163,3 +163,51 @@ python -m scripts.eval.sglang_generate \
   --enable-thinking --reasoning-effort medium \
   --temperature 1 --top-p 0.9 --seed 42 --max-new-tokens 1024
 ```
+
+
+### Qwen4 DFlux
+
+Use the Qwen4-enabled source environment described in
+[Qwen4 setup](../../docs/QWEN4_TRAINING.md). The earlier `dflux.1` wheel does
+not contain these Qwen4 integrations.
+
+```bash
+python -m scripts.eval.sglang_benchmark \
+  --target-model /path/to/Qwen4-35B-A3B \
+  --draft-model /path/to/Qwen4-DFlux \
+  --trust-remote-code --attention-backend triton --tp-size 2 \
+  --dataset gsm8k --enable-thinking --reasoning-effort high \
+  --temperature 1 --top-p 0.9 --seed 42 --max-new-tokens 2048 \
+  --output tmp_exp/benchmarks/qwen4/gsm8k.json
+```
+
+The official Qwen4 tokenizer encodes prompts directly from native protocol
+segments. Images are bound to those segments and expanded by SGLang; inference
+does not require the training processor sizing interface. Multi-turn evaluation
+preserves assistant reasoning separately from final content using original
+control token IDs, including outputs stopped during thinking.
+
+The target retains its native compressed-QSA page size of 64. Draft anchor
+windows map those pages to token addresses and use views of the existing KV
+storage, without copying KV or changing absolute RoPE positions. The native
+capture hook uses the same selected attention inputs after gated mixing as
+training. On CUDA, native SGLang enables pinned-memory PLE offload by default.
+
+## Qwen4 tools
+
+`sglang_generate` accepts `--messages messages.json` (an OpenAI message list) and
+`--tools tools.json` (function schemas). Use `--trust-remote-code`,
+`--attention-backend triton` and `--reasoning-effort off` or `high` for Qwen4.
+Without an executor it returns structured `tool_calls` to the caller.
+
+To continue a tool conversation, pass `--tool-executor my_module:execute`. The
+callable receives `(name, arguments)` and returns text or JSON-serializable data.
+Only declared tools are dispatched. `--max-tool-rounds` limits execution cycles;
+`--max-new-tokens` is shared across all assistant continuations. Length stops do
+not execute calls. Output includes assistant/tool messages and original native
+`input_ids/generated_ids` traces. Add the application executor's directory to
+PYTHONPATH when needed; LEGOSpec does not supply a shell executor.
+
+The native benchmark preserves schemas and decodes structured tool outputs. It
+measures model continuations; application tool execution belongs to the generation
+or regeneration loop rather than benchmark throughput.

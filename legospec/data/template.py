@@ -358,3 +358,17 @@ TEMPLATE_REGISTRY.register(
         reasoning_effort="medium",
     ),
 )
+
+
+TEMPLATE_REGISTRY.register(
+    name="qwen4",
+    template=ChatTemplate(
+        assistant_header=None,
+        user_header=None,
+        system_prompt=None,
+        end_of_turn_token=None,
+        parser_type="qwen4",
+        enable_thinking=True,
+        reasoning_effort="high",
+    ),
+)

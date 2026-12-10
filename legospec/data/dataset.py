@@ -33,7 +33,7 @@ from datasets import List as DatasetList
 from PIL import Image
 from transformers import PreTrainedTokenizer, ProcessorMixin
 
-from legospec.data.parse import GeneralParser, HarmonyParser, ThinkingParser
+from legospec.data.parse import GeneralParser, HarmonyParser, ThinkingParser, Qwen4Parser
 from legospec.data.template import TEMPLATE_REGISTRY, ChatTemplate
 
 # define a type called conversation
@@ -64,7 +64,10 @@ def bind_image_messages(conversation, images):
     used = 0
     for turn in conversation:
         role, content = turn["role"], turn["content"]
-        message = {"role": role, "content": content}
+        message = dict(turn)
+        if isinstance(message.get("tool_calls"), str):
+            import json
+            message["tool_calls"] = json.loads(message["tool_calls"])
         if role == "user" and "<image>" in content:
             blocks = []
             for index, text in enumerate(content.split("<image>")):
@@ -99,6 +102,7 @@ def preprocess_image_dialogue(
     *,
     train_only_last_turn=False,
     reasoning_effort: str | None = None,
+    tools=None,
 ):
     """Use the target template and processor's image sizing without storing pixels."""
     if not conversation:
@@ -115,6 +119,9 @@ def preprocess_image_dialogue(
         reasoning_effort = template.reasoning_effort
     if reasoning_effort is not None:
         options["reasoning_effort"] = reasoning_effort
+    if tools is not None:
+        import json
+        options["tools"] = json.loads(tools) if isinstance(tools, str) else tools
 
     def render(turns, *, generate=False):
         return tokenizer.apply_chat_template(
@@ -125,50 +132,67 @@ def preprocess_image_dialogue(
             **options,
         )
 
-    text = render(messages)
-    spans = []
-    for index, turn in enumerate(messages):
-        if turn["role"] != "assistant":
-            continue
-        prompt = render(messages[:index], generate=True)
-        completed = render(messages[: index + 1])
-        if not (
-            completed.startswith(prompt)
-            and text.startswith(completed)
-            and completed.endswith(template.end_of_turn_token)
-        ):
-            raise ValueError(
-                "Target template does not preserve assistant turn boundaries"
-            )
-        spans.append((len(prompt), len(completed.rstrip("\n"))))
-    if not spans:
-        raise ValueError("Image dialogue has no assistant turn to supervise")
-    if train_only_last_turn:
-        spans = spans[-1:]
+    if template.parser_type == "qwen4":
+        ids_tensor, mask_tensor = Qwen4Parser(tokenizer, template).parse(
+            messages, max_length + 1, train_only_last_turn=train_only_last_turn,
+            reasoning_effort=reasoning_effort, tools=tools,
+        )
+        prompt_ids = ids_tensor.tolist()
+        token_mask = mask_tensor.tolist()
+    else:
+        text = render(messages)
+        spans = []
+        for index, turn in enumerate(messages):
+            if turn["role"] != "assistant":
+                continue
+            prompt = render(messages[:index], generate=True)
+            completed = render(messages[: index + 1])
+            if not (
+                completed.startswith(prompt)
+                and text.startswith(completed)
+                and completed.endswith(template.end_of_turn_token)
+            ):
+                raise ValueError(
+                    "Target template does not preserve assistant turn boundaries"
+                )
+            spans.append((len(prompt), len(completed.rstrip("\n"))))
+        if not spans:
+            raise ValueError("Image dialogue has no assistant turn to supervise")
+        if train_only_last_turn:
+            spans = spans[-1:]
 
-    encoded = tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)
-    prompt_ids = encoded["input_ids"]
+        encoded = tokenizer(text, add_special_tokens=False, return_offsets_mapping=True)
+        prompt_ids = encoded["input_ids"]
+        token_mask = [int(any(end > left and start < right for left, right in spans))
+                      for start, end in encoded["offset_mapping"]]
     if prompt_ids.count(image_token) != len(images):
         raise ValueError("Rendered vision placeholders do not match image paths")
     image_sizes = []
     for path in images:
         with Image.open(path) as image:
             image_sizes.append((image.height, image.width))
-    image_token_counts = (
-        processor._get_num_multimodal_tokens(image_sizes=image_sizes).num_image_tokens
-        if image_sizes
-        else ()
-    )
+    if image_sizes and template.parser_type == "qwen4":
+        pixels = []
+        for path in images:
+            with Image.open(path) as image:
+                pixels.append(image.convert("RGB"))
+        image_inputs = processor.image_processor(images=pixels, return_tensors="pt")
+        image_token_counts = (image_inputs["image_grid_thw"].prod(dim=-1) // processor.image_processor.merge_size**2).tolist()
+    else:
+        image_token_counts = (
+            processor._get_num_multimodal_tokens(image_sizes=image_sizes).num_image_tokens
+            if image_sizes else ()
+        )
     counts = iter(image_token_counts)
     ids, mask = [], []
-    for token, (start, end) in zip(prompt_ids, encoded["offset_mapping"], strict=True):
+    for token, supervised in zip(prompt_ids, token_mask, strict=True):
         if token == image_token:
             count = next(counts)
             ids.extend([token] * count)
             mask.extend([0] * count)
         else:
             ids.append(token)
-            mask.append(int(any(end > left and start < right for left, right in spans)))
+            mask.append(supervised)
     if len(ids) > max_length:
         raise ValueError(
             f"Expanded multimodal dialogue has {len(ids)} tokens (limit {max_length})"
@@ -190,11 +214,11 @@ def load_image_processor(model_path, *, trust_remote_code=False, cache_dir=None)
         trust_remote_code=trust_remote_code,
         cache_dir=cache_dir,
     )
-    if not all(
+    native_qwen4 = type(processor.tokenizer).__name__ == "Qwen4Tokenizer"
+    if not (native_qwen4 or hasattr(processor, "_get_num_multimodal_tokens")) or not all(
         hasattr(processor, item)
         for item in (
             "image_token_id",
-            "_get_num_multimodal_tokens",
             "chat_template",
         )
     ):
@@ -240,6 +264,8 @@ def preprocess_conversations(
         parser = GeneralParser(tokenizer, chat_template)
     elif chat_template.parser_type == "thinking":
         parser = ThinkingParser(tokenizer, chat_template)
+    elif chat_template.parser_type == "qwen4":
+        parser = Qwen4Parser(tokenizer, chat_template)
     elif chat_template.parser_type == "openai-harmony":
         parser = HarmonyParser(tokenizer, chat_template)
     else:
@@ -264,6 +290,22 @@ def preprocess_conversations(
         results["loss_mask"].append(loss_mask[None, :])
         results["attention_mask"].append(torch.ones_like(loss_mask)[None, :])
     return results
+
+
+def preprocess_native_trace(prefix_ids, generated_ids, max_length, *, vocab_size):
+    """Keep engine token IDs verbatim; supervise only this invocation's continuation."""
+    if not prefix_ids or not generated_ids:
+        raise ValueError("Native trace needs nonempty input_ids and generated_ids")
+    tokens = prefix_ids + generated_ids
+    if any(type(token) is not int for token in tokens):
+        raise ValueError("Native trace IDs must be integers in the target tokenizer vocabulary")
+    ids = torch.tensor(tokens, dtype=torch.long)
+    if ids.min() < 0 or ids.max() >= vocab_size:
+        raise ValueError("Native trace IDs must be integers in the target tokenizer vocabulary")
+    ids = ids[:max_length]
+    mask = torch.arange(len(ids)) >= len(prefix_ids)
+    return {"input_ids": ids[None, :], "loss_mask": mask[None, :],
+            "attention_mask": torch.ones_like(mask)[None, :]}
 
 
 def build_training_dataset(
@@ -314,6 +356,9 @@ def build_training_dataset(
     Returns:
         The processed HF dataset.
     """
+    native_trace = {"input_ids", "generated_ids"} <= set(dataset.column_names)
+    if native_trace and (multimodal or is_preformatted):
+        raise ValueError("Native trace IDs are text tokens, not a multimodal or preformatted input")
     if multimodal:
         assert processor is not None, "image preprocessing requires a target processor"
 
@@ -332,7 +377,13 @@ def build_training_dataset(
     original_cols = dataset.column_names
 
     def preprocess_function(examples):
-        # Handle different dataset formats
+        # Native trace prefixes already include tools, history and the generation prompt.
+        if native_trace:
+            samples = [preprocess_native_trace(prefix, continuation, max_length,
+                                               vocab_size=len(tokenizer))
+                       for prefix, continuation in zip(examples["input_ids"],
+                                                       examples["generated_ids"], strict=True)]
+            return {name: [sample[name] for sample in samples] for name in samples[0]}
         if multimodal:
             samples = [
                 preprocess_image_dialogue(
@@ -342,14 +393,15 @@ def build_training_dataset(
                     template,
                     max_length,
                     train_only_last_turn=train_only_last_turn,
-                    reasoning_effort=reasoning_effort,
+                    reasoning_effort=reasoning_effort, tools=tools,
                 )
-                for conversation, images, reasoning_effort in zip(
+                for conversation, images, reasoning_effort, tools in zip(
                     examples["conversations"],
                     examples["image"],
                     examples.get(
                         "reasoning_effort", [None] * len(examples["conversations"])
                     ),
+                    examples.get("tools", [None] * len(examples["conversations"])),
                     strict=True,
                 )
             ]
@@ -394,6 +446,8 @@ def build_training_dataset(
         load_from_cache_file = True
         os.makedirs(cache_dir, exist_ok=True)
         error_suffix = ".errors" if capture_errors else ""
+        if native_trace:
+            error_suffix += ".native_trace"
         cache_file_name = os.path.join(cache_dir, f"{cache_key}{error_suffix}.arrow")
         print(f"dataset is cached at {cache_file_name}")
     elif cache_dir is None and cache_key is None:
@@ -491,7 +545,7 @@ def build_training_dataset(
     return dataset
 
 
-def _project_jsonl(path, columns, source_identity, multimodal=False):
+def _project_jsonl(path, columns, source_identity, multimodal=False, expected_model=None):
     # source_identity participates in the generator cache fingerprint. A source
     # edited in place must not silently reuse an older Arrow dataset.
     import json
@@ -509,8 +563,24 @@ def _project_jsonl(path, columns, source_identity, multimodal=False):
             record = decode(line)
             if not isinstance(record, dict):
                 raise ValueError(f"Expected a JSON object at {path}:{line_number}")
+            if {"input_ids", "generated_ids"} <= set(columns):
+                for name in ("input_ids", "generated_ids"):
+                    if not isinstance(record[name], list) or any(type(token) is not int for token in record[name]):
+                        raise ValueError(f"Native trace {name} must be integer IDs at {path}:{line_number}")
+                generation = record["generation"]
+                if expected_model is not None and Path(generation["model"]["id"]).name != Path(expected_model).name:
+                    raise ValueError(f"Native trace model differs from target {expected_model} at {path}:{line_number}")
+                if generation.get("native_prefix_verified") is not True:
+                    raise ValueError(f"Unverified native trace at {path}:{line_number}")
+                if generation.get("parser_error") or generation.get("error"):
+                    raise ValueError(f"Failed generation at {path}:{line_number}")
+                if record["messages"][-1]["role"] != "assistant":
+                    raise ValueError(f"Native trace has no assistant continuation at {path}:{line_number}")
             if multimodal:
                 record["image"] = image_paths(record.get("image"))
+                if "tools" in columns:
+                    tools = record.get("tools")
+                    record["tools"] = json.dumps(tools) if tools is not None and not isinstance(tools, str) else tools
                 if "reasoning_effort" in columns:
                     record.setdefault("reasoning_effort", None)
                 if "image_id" in columns:
@@ -522,7 +592,11 @@ def _project_jsonl(path, columns, source_identity, multimodal=False):
                     record["conversations"] = [
                         {
                             "role": turn["role"],
-                            "content": turn["content"],
+                            "content": turn.get("content") or "",
+                            "tool_calls": json.dumps(turn["tool_calls"]) if turn.get("tool_calls") is not None and not isinstance(turn["tool_calls"], str) else turn.get("tool_calls"),
+                            "tool_call_id": turn.get("tool_call_id"),
+                            "name": turn.get("name"),
+                            "finish_reason": turn.get("finish_reason"),
                             "reasoning_content": turn.get("reasoning_content")
                             if turn.get("reasoning_content") is not None
                             else turn.get("thinking"),
@@ -537,7 +611,7 @@ def _project_jsonl(path, columns, source_identity, multimodal=False):
             yield {column: record[column] for column in columns}
 
 
-def load_training_json(data_files, *, columns=None, cache_dir=None, multimodal=False):
+def load_training_json(data_files, *, columns=None, cache_dir=None, multimodal=False, expected_model=None):
     """Keep the standard loader unless explicit JSONL projection is requested.
 
     Projection preserves selected values and source order, including all turns.
@@ -550,12 +624,17 @@ def load_training_json(data_files, *, columns=None, cache_dir=None, multimodal=F
                 {
                     "role": Value("string"),
                     "content": Value("string"),
+                    "tool_calls": Value("string"),
+                    "tool_call_id": Value("string"),
+                    "name": Value("string"),
+                    "finish_reason": Value("string"),
                     "reasoning_content": Value("string"),
                 }
             ),
             "image": DatasetList(Value("string")),
             "image_id": DatasetList(Value("string")),
             "reasoning_effort": Value("string"),
+            "tools": Value("string"),
         }
         columns = tuple(schema) if columns is None else tuple(columns)
         if (
@@ -567,6 +646,10 @@ def load_training_json(data_files, *, columns=None, cache_dir=None, multimodal=F
                 "with optional image_id and reasoning_effort"
             )
         features = Features({name: schema[name] for name in columns})
+    if columns is not None and {"input_ids", "generated_ids"} <= set(columns):
+        if multimodal or set(columns) != {"input_ids", "generated_ids"}:
+            raise ValueError("Native trace projection selects exactly input_ids and generated_ids")
+        features = Features({name: DatasetList(Value("int32")) for name in columns})
     if columns is None:
         if isinstance(data_files, Path):
             data_files = str(data_files)
@@ -584,6 +667,7 @@ def load_training_json(data_files, *, columns=None, cache_dir=None, multimodal=F
             "path": str(path),
             "columns": columns,
             "source_identity": (stat.st_size, stat.st_mtime_ns),
+            **({"expected_model": expected_model} if expected_model is not None else {}),
             **({"multimodal": True} if multimodal else {}),
         },
         cache_dir=cache_dir,

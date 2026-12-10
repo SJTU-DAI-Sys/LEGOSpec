@@ -216,7 +216,7 @@ def test_flex_mla_non_power_of_two_query_head_matches_sdpa():
     expected = scaled_dot_product_attention(query, key, value, scale=192**-0.5)
     torch.testing.assert_close(actual, expected, atol=0.02, rtol=0.04)
     probe = torch.randn_like(actual)
-    actual_grad = torch.autograd.grad(actual, (query, key, value), probe, retain_graph=True)
+    actual_grad = torch.autograd.grad(actual, (query, key, value), probe)
     expected_grad = torch.autograd.grad(expected, (query, key, value), probe)
     for grad, reference in zip(actual_grad, expected_grad):
         torch.testing.assert_close(grad, reference, atol=0.04, rtol=0.06)

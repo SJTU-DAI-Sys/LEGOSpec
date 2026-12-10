@@ -341,3 +341,56 @@ class ThinkingParser(GeneralParser):
         return super().parse(
             conversation, max_length, preformatted, train_only_last_turn, **kwargs
         )
+
+
+class Qwen4Parser(Parser):
+    """Use Qwen4's native segment encoder `Qwen4ChatEncoder` for IDs and assistant loss masks."""
+
+    def parse(
+        self, conversation, max_length, preformatted=False,
+        train_only_last_turn=False, reasoning_effort=None, tools=None, **kwargs,
+    ):
+        import importlib
+
+        if preformatted:
+            raise ValueError("Qwen4 requires structured conversations for control-token encoding")
+        encoder = importlib.import_module(
+            type(self.tokenizer).__module__
+        ).Qwen4ChatEncoder(self.tokenizer)
+        messages = [dict(message) for message in conversation]
+        for message in messages:
+            if isinstance(message.get("tool_calls"), str):
+                message["tool_calls"] = json.loads(message["tool_calls"])
+            if "thinking" in message and "reasoning_content" not in message:
+                message["reasoning_content"] = message["thinking"]
+        effort = reasoning_effort or self.chat_template.reasoning_effort
+        options = dict(
+            add_generation_prompt=False,
+            reasoning_effort=effort,
+            preserve_thinking=True,
+        )
+        if tools is not None:
+            options["tools"] = json.loads(tools) if isinstance(tools, str) else tools
+        segments = encoder.encode(messages, **options)
+        if messages and messages[-1]["role"] == "assistant" and messages[-1].get("finish_reason") == "length":
+            # A budget stop leaves the final turn open; protocol closures are not observations.
+            while segments[-1].tag == "asst/role":
+                segments.pop()
+            if not messages[-1].get("content") and not messages[-1].get("tool_calls"):
+                tail = segments[-1]
+                if (
+                    tail.tag == "asst/think" and tail.allow_special
+                    and tail.text == "</think>" and tail.trainable
+                ):
+                    segments.pop()
+        ids, labels = encoder.to_tokens_and_labels(segments)
+        if train_only_last_turn:
+            last = max(i for i, message in enumerate(messages) if message["role"] == "assistant")
+            prefix = encoder.render_tokens(messages[:last], **options)
+            if ids[:len(prefix)] != prefix:
+                raise ValueError("Qwen4 tokenizer changed the final assistant prefix")
+            labels[:len(prefix)] = [-100] * len(prefix)
+        return (
+            torch.tensor(ids[:max_length], dtype=torch.long),
+            torch.tensor([value != -100 for value in labels[:max_length]], dtype=torch.long),
+        )

@@ -105,3 +105,18 @@ and native vision prompt IDs use int32; attention and loss masks use Arrow bool.
 This reduces disk usage without changing tokens, supervision spans, or image
 expansion. Existing `.pkl` caches are not converted in place; the next preprocessing
 run builds the new `.arrow` cache.
+
+### Regenerating tool continuations
+
+The regeneration client preserves `tools`, assistant `tool_calls`, reasoning,
+`tool_call_id`, usage and finish reasons. For tool trajectories it keeps the
+observed prefix (including its correctly paired tool results) and regenerates
+only its final continuation, replacing a terminal assistant if present.
+It does not reuse historical results for newly generated calls.
+
+Pass `--tool-executor my_module:execute` to execute declared tools and continue,
+with `--max-tool-rounds` and a shared `--max-tokens` budget. With no executor,
+tool-call-only output is saved and marked `generation_stop_reason: tool_calls`.
+The optional separate `--max-thinking-tokens` mode is for text-only conversations;
+use the shared budget for tool trajectories. Qwen4 servers should enable the
+native qwen4 tool/reasoning parsers and clients should use `--keep-special-tokens`.

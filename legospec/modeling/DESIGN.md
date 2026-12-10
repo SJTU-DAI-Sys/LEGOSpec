@@ -91,10 +91,11 @@ Within `target/`:
 - `adapters/base.py`: default model structure and feature semantics.
 - `adapters/gemma.py`: Gemma scaling, softcap, configuration, and final-norm reconstruction.
 - `adapters/qwen35.py`: Qwen3.5/3.6 native capture differences.
+- adapters/qwen4.py: native SGLang capture of the selected decoder layers' 2048-wide attention inputs after gated residual mixing. Final teacher features are the separate LM-head input, after the final gated mixer.
 - `sglang_backend/capture.py`: packed prefill, request boundaries, feature capture, native multimodal embedding-cache initialization, and KV-pool lifetime.
 - `sglang_backend/parallel.py`: collocated/disaggregated process-group integration.
 
-Raw decoder outputs and post-final-norm teacher features are separate outputs. Adapters own model semantics; backends own execution and resources. Online training and offline collection share the target interface.
+Adapter-defined context features and final LM-head input features are separate outputs. Qwen4 layer IDs are zero-based attention-input locations, not decoder-output locations. Adapters own model semantics; backends own execution and resources. Online training and offline collection share the target interface.
 
 `target/custom_backend/` contains architecture-specific model implementations; the unified HF/SGLang constructors do not currently select them. OPD implementations are deferred under repository-level `development/`.
 
@@ -114,3 +115,10 @@ Draft commit is logical confirmation. Autoregressive commit materializes confirm
 target features immediately after discarding speculative state. Parallel commit
 queues confirmed features; the next proposal consumes them once in its backbone
 pass. `confirmed_length` and `materialized_length` expose this distinction.
+Native Qwen4 DFlux decoding configures the same attention-input capture through the SGLang `set_dflash_layers_to_capture` interface; layer IDs and the feature contract are identical to training capture.
+
+`inference/tools.py` owns the shared optional tool executor lifecycle and
+assistant token/round budgets for native generation and regeneration. Native
+Qwen4 decoding distinguishes protocol control IDs from literal text and uses
+the companion SGLang detector for schema-aware argument values. External
+applications supply executors; the model/verifier does not execute tools.

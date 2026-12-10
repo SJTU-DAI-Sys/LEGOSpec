@@ -71,11 +71,14 @@ def _build_processed_dataset(
         train_data_path,
         columns=columns,
         multimodal=multimodal,
+        expected_model=args.target_model_path if columns and {"input_ids", "generated_ids"} <= set(columns) else None,
         cache_dir=os.path.join(args.cache_dir, cache_namespace, "raw_dataset"),
     )
     columns_key = f"-columns={columns!r}" if columns is not None else ""
     if multimodal:
         columns_key += f"-multimodal={raw_dataset._fingerprint}"
+    elif {"input_ids", "generated_ids"} <= set(raw_dataset.column_names):
+        columns_key += f"-native_trace={raw_dataset._fingerprint}"
     cache_key = hashlib.md5(
         f"{train_data_path}-{args.max_length}-{args.chat_template}-{args.target_model_path}-preformatted={args.is_preformatted}{columns_key}".encode()
     ).hexdigest()

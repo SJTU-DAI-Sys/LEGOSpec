@@ -98,14 +98,6 @@ python -m scripts.data.capture_hidden_states --help
 
 Continue with [training](../train/README.md). For inference datasets, see [benchmarks](../eval/README.md#benchmark-evaluation).
 
-### Preprocessing cache storage
-
-Training preprocessing writes uncompressed Arrow IPC `.arrow` files. Token IDs
-and native vision prompt IDs use int32; attention and loss masks use Arrow bool.
-This reduces disk usage without changing tokens, supervision spans, or image
-expansion. Existing `.pkl` caches are not converted in place; the next preprocessing
-run builds the new `.arrow` cache.
-
 ### Regenerating tool continuations
 
 The regeneration client preserves `tools`, assistant `tool_calls`, reasoning,
@@ -120,3 +112,107 @@ tool-call-only output is saved and marked `generation_stop_reason: tool_calls`.
 The optional separate `--max-thinking-tokens` mode is for text-only conversations;
 use the shared budget for tool trajectories. Qwen4 servers should enable the
 native qwen4 tool/reasoning parsers and clients should use `--keep-special-tokens`.
+
+### Tool training data formats
+
+Each line in the training `.jsonl` file is one JSON object (pretty-printed below for readability).
+
+**1. Structured tool conversation** (`train_data_columns: [conversations, tools, reasoning_effort]`):
+
+`tools` and `role: "tool"` messages stay in context (`loss_mask = 0`), while `role: "assistant"` turns (including `reasoning_content` and `tool_calls`) are supervised (`loss_mask = 1`). For multimodal rows, also include `image` and add `"image"` to `train_data_columns`.
+
+```json
+{
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "description": "Get current weather by city.",
+        "parameters": {
+          "type": "object",
+          "properties": {"city": {"type": "string"}},
+          "required": ["city"]
+        }
+      }
+    }
+  ],
+  "reasoning_effort": "high",
+  "conversations": [
+    {"role": "user", "content": "What is the weather in Shanghai?"},
+    {
+      "role": "assistant",
+      "reasoning_content": "I should call get_weather for Shanghai.",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_0",
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "arguments": "{\"city\": \"Shanghai\"}"
+          }
+        }
+      ],
+      "finish_reason": "tool_calls"
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_0",
+      "name": "get_weather",
+      "content": "{\"temp_c\": 22}"
+    },
+    {
+      "role": "assistant",
+      "reasoning_content": "The tool returned 22 C.",
+      "content": "It is 22°C in Shanghai.",
+      "finish_reason": "stop"
+    }
+  ]
+}
+```
+
+**2. Engine-recorded native trace** (`train_data_columns: [input_ids, generated_ids]`):
+
+`input_ids` and `generated_ids` are concatenated directly without re-rendering or re-tokenizing; only `generated_ids` have `loss_mask = 1`. The loader validates `generation.model.id`, `generation.native_prefix_verified: true`, and that `messages[-1].role == "assistant"`.
+
+```json
+{
+  "messages": [
+    {"role": "user", "content": "What is the weather in Shanghai?"},
+    {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_0",
+          "type": "function",
+          "function": {
+            "name": "get_weather",
+            "arguments": "{\"city\": \"Shanghai\"}"
+          }
+        }
+      ]
+    }
+  ],
+  "tools": [
+    {
+      "type": "function",
+      "function": {
+        "name": "get_weather",
+        "parameters": {
+          "type": "object",
+          "properties": {"city": {"type": "string"}}
+        }
+      }
+    }
+  ],
+  "input_ids": [151644, 8948, 198, 2610, 525, 264, 10950],
+  "generated_ids": [151657, 198, 27, 1688, 28, 455, 62, 57407],
+  "generation": {
+    "model": {"id": "Qwen/Qwen4-35B-A3B"},
+    "native_prefix_verified": true,
+    "finish_reason": "tool_calls"
+  }
+}
+```

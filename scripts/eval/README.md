@@ -29,10 +29,10 @@ python -m scripts.eval.generate \
   --prompt "Explain speculative decoding briefly." \
   --temperature 0 --max-new-tokens 1024
 ```
+
 For target-only generation, use `--mode ar` and omit `--draft-model`.
 
-<details>
-<summary>Python API</summary>
+Python API
 
 ```python
 from legospec.inference.hf import load_hf, render_messages, stop_ids
@@ -53,7 +53,7 @@ print(tokenizer.decode(output_ids[0, input_ids.shape[1]:], skip_special_tokens=T
 
 `load_hf` loads the installed `LegoSpecModel` implementation. `spec_generate` returns prompt plus generated IDs; `draft.get_last_decode_stats()` returns decode statistics. For feature and state interfaces, see [model structure](../../legospec/modeling/DESIGN.md).
 
-</details>
+
 
 ## Benchmark evaluation
 
@@ -164,7 +164,6 @@ python -m scripts.eval.sglang_generate \
   --temperature 1 --top-p 0.9 --seed 42 --max-new-tokens 1024
 ```
 
-
 ### Qwen4 DFlux
 
 Use the Qwen4-enabled source environment described in
@@ -182,31 +181,11 @@ python -m scripts.eval.sglang_benchmark \
 ```
 
 The official Qwen4 tokenizer encodes prompts directly from native protocol
-segments. Images are bound to those segments and expanded by SGLang; inference
-does not require the training processor sizing interface. Multi-turn evaluation
-preserves assistant reasoning separately from final content using original
-control token IDs, including outputs stopped during thinking.
-
-The target retains its native compressed-QSA page size of 64. Draft anchor
-windows map those pages to token addresses and use views of the existing KV
-storage, without copying KV or changing absolute RoPE positions. The native
-capture hook uses the same selected attention inputs after gated mixing as
-training. On CUDA, native SGLang enables pinned-memory PLE offload by default.
 
 ## Qwen4 tools
 
-`sglang_generate` accepts `--messages messages.json` (an OpenAI message list) and
-`--tools tools.json` (function schemas). Use `--trust-remote-code`,
-`--attention-backend triton` and `--reasoning-effort off` or `high` for Qwen4.
-Without an executor it returns structured `tool_calls` to the caller.
-
-To continue a tool conversation, pass `--tool-executor my_module:execute`. The
-callable receives `(name, arguments)` and returns text or JSON-serializable data.
-Only declared tools are dispatched. `--max-tool-rounds` limits execution cycles;
-`--max-new-tokens` is shared across all assistant continuations. Length stops do
-not execute calls. Output includes assistant/tool messages and original native
-`input_ids/generated_ids` traces. Add the application executor's directory to
-PYTHONPATH when needed; LEGOSpec does not supply a shell executor.
+`sglang_generate` accepts `--messages messages.json` (an OpenAI message list) and  
+`--tools tools.json` (function schemas). 
 
 The native benchmark preserves schemas and decodes structured tool outputs. It
 measures model continuations; application tool execution belongs to the generation

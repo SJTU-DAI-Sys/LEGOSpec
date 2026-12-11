@@ -45,6 +45,8 @@ python scripts/train/launch_composable.py --config /path/to/launcher.yaml
 
 ## Tools and native traces
 
+See [scripts/data/README.md](../scripts/data/README.md) for JSONL examples of both modes.
+
 For structured tool conversations, select
 `train_data_columns: [conversations, tools, reasoning_effort]`. Preserve assistant
 tool_calls and reply tool_call_id fields. Tool definitions and results stay in
@@ -54,17 +56,10 @@ tool fields and expands native image IDs with zero image-token loss.
 For engine-recorded text traces, select
 `train_data_columns: [input_ids, generated_ids]` instead. The loader checks target
 identity and native-prefix metadata, then preserves both arrays without rendering
-or tokenization. Only generated_ids have loss one. Right truncation respects the
-configured maximum; an overlong prefix cannot train its continuation.
+or tokenization. Only generated_ids have loss one. 
 
-Offline capture shares this preprocessing path. Pass
-`--data-columns input_ids generated_ids` to `scripts/data/capture_hidden_states.py`
-for native traces, or `--data-columns conversations tools reasoning_effort` for
-structured dialogue. Use --target-model-backend sglang, --chat-template qwen4,
+Offline capture shares this preprocessing path. Pass  
+`--data-columns input_ids generated_ids` to `scripts/data/capture_hidden_states.py`  
+for native traces, or `--data-columns conversations tools reasoning_effort` for  
+structured dialogue. Use --target-model-backend sglang, --chat-template qwen4,  
 --trust-remote-code, the intended layer IDs and matching context limits.
-
-Native generation and regeneration accept an explicit Python executor, sharing
-the token budget across continuations. No executor runs by default. See
-[native inference](../scripts/eval/README.md#qwen4-tools),
-[regeneration](../scripts/data/README.md#regenerating-tool-continuations) and
-[server setup](../integrations/sglang/README.md).

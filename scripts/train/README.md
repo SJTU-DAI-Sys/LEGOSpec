@@ -61,3 +61,19 @@ If `train_data_columns` is explicit, include `conversations` and `image`.
 ## Reasoning effort
 
 `reasoning_effort` is separate from images. It records the thinking mode used to generate that row's stored answer, for text-only and image rows. Qwen3.8 accepts `medium` or `xhigh`. A missing value uses the chat-template default, which is `medium` for `qwen3.8`. If `train_data_columns` is explicit and rows carry this field, include `reasoning_effort`.
+
+## Tool calling
+
+Two JSONL formats are supported (one JSON object per line; see also [data preparation](../data/README.md)):
+
+1. **Structured tool conversation** (`train_data_columns: [conversations, tools, reasoning_effort]`; add `image` for multimodal rows). `tools` and `role: "tool"` messages stay in context (`loss_mask = 0`), while `role: "assistant"` turns are supervised (`loss_mask = 1`):
+
+```json
+{"tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}],"reasoning_effort":"high","conversations":[{"role":"user","content":"What is the weather in Shanghai?"},{"role":"assistant","reasoning_content":"Call get_weather.","content":"","tool_calls":[{"id":"call_0","type":"function","function":{"name":"get_weather","arguments":"{\"city\": \"Shanghai\"}"}}],"finish_reason":"tool_calls"},{"role":"tool","tool_call_id":"call_0","name":"get_weather","content":"{\"temp_c\": 22}"},{"role":"assistant","reasoning_content":"It is 22 C.","content":"It is 22°C in Shanghai.","finish_reason":"stop"}]}
+```
+
+2. **Engine-recorded native trace** (`train_data_columns: [input_ids, generated_ids]`). Only `generated_ids` have `loss_mask = 1`:
+
+```json
+{"messages":[{"role":"user","content":"What is the weather in Shanghai?"},{"role":"assistant","content":"","tool_calls":[{"id":"call_0","type":"function","function":{"name":"get_weather","arguments":"{\"city\": \"Shanghai\"}"}}]}],"tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}}],"input_ids":[151644,8948,198,2610,525],"generated_ids":[151657,198,27,1688,28],"generation":{"model":{"id":"Qwen/Qwen4-35B-A3B"},"native_prefix_verified":true,"finish_reason":"tool_calls"}}
+```

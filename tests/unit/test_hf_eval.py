@@ -168,11 +168,13 @@ def test_summary_uses_token_weighted_rates_and_uncensored_cycles():
     assert report["speculative"]["tokens_per_second"] == 20
     assert report["token_weighted_speedup"] == 2
     assert report["mean_accept_length"] == 3
+    assert report["accept_length_distribution"] == {"3": 1}
     assert report["acceptance_rate"] == pytest.approx(2 / 3)
     assert report["censored_cycles"] == 1
     report = benchmark.summarize([{"ar": stats(1, 1), "speculative": stats(1, 1)}])
     assert report["decode_token_weighted_speedup"] is None
     assert report["mean_accept_length"] is None
+    assert report["accept_length_distribution"] == {}
 
 
 @pytest.mark.parametrize("temperature", [0.0, 1.0])
@@ -207,9 +209,22 @@ def test_benchmark_pairs_inputs_and_writes_results(
     )
     for left, right in zip(seen["ar"], seen["speculative"], strict=True):
         torch.testing.assert_close(left, right)
-    assert report["summary"]["turns"] == 2
-    assert report["summary"]["ar"]["output_tokens"] == 10
-    assert report["summary"]["speculative"]["output_tokens"] == 10
+    assert set(report) == {
+        "temperature",
+        "top_p",
+        "max_new_tokens",
+        "thinking",
+        "mean_accept_length",
+        "accept_length_distribution",
+        "responses",
+    }
+    assert report["temperature"] == temperature
+    assert report["top_p"] == 0.8
+    assert report["max_new_tokens"] == 5
+    assert report["thinking"] is False
+    assert len(report["responses"]) == 2
+    assert [item["turn"] for item in report["responses"]] == [0, 1]
+    assert all(item["ar"] and item["speculative"] for item in report["responses"])
     rows = [
         json.loads(line)
         for line in output.with_suffix(".jsonl").read_text().splitlines()

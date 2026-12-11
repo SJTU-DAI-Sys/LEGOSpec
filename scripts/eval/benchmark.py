@@ -6,6 +6,7 @@ LEGOSpec keeps its own sampler, verifier, and cycle accounting.
 """
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 from pathlib import Path
@@ -55,6 +56,7 @@ def summarize(turns):
     complete = [cycle for cycle in cycles if not cycle["censored"]]
     accepted = sum(cycle["accepted_draft_tokens"] for cycle in complete)
     proposed = sum(cycle["proposed_draft_tokens"] for cycle in complete)
+    accept_length_counts = Counter(cycle["tau"] for cycle in complete)
     report.update(
         complete_cycles=len(complete),
         censored_cycles=len(cycles) - len(complete),
@@ -63,6 +65,10 @@ def summarize(turns):
         mean_accept_length=sum(c["tau"] for c in complete) / len(complete)
         if complete
         else None,
+        accept_length_distribution={
+            str(length): accept_length_counts[length]
+            for length in sorted(accept_length_counts)
+        },
     )
     return report
 
@@ -165,31 +171,23 @@ def evaluate(
                 messages.append(
                     {"role": "assistant", "content": results["speculative"]["text"]}
                 )
+    summary = summarize(turns)
     report = {
-        "benchmark": "hf_throughput",
-        "samples": len(records),
         "temperature": temperature,
         "top_p": top_p,
-        "seed": seed,
         "max_new_tokens": max_new_tokens,
         "thinking": False,
-        "warmup": warmup,
-        "checkpoint_block_size": draft.config.block_size,
-        "runtime_block_size": draft.block_size,
-        "draft_tokens_per_cycle": draft.ttt_length,
-        "verify_window": 1 + draft.ttt_length,
-        "token_alignment": "anchor_plus_draft; target row j predicts draft token j",
-        "verification": "greedy" if temperature == 0 else "probabilistic_rejection",
-        "timing": "synchronized model execution; excludes tokenization, model loading and output I/O",
-        "decode_token_accounting": "excludes the first token sampled during prefill",
-        "multi_turn_history": "speculative response shared by both methods on the next turn",
-        "metadata": metadata or {},
-        "results_path": str(turns_path.resolve()),
-        "summary": summarize(turns),
-        "categories": {
-            category: summarize([row for row in turns if row["category"] == category])
-            for category in sorted({row["category"] for row in turns})
-        },
+        "mean_accept_length": summary["mean_accept_length"],
+        "accept_length_distribution": summary["accept_length_distribution"],
+        "responses": [
+            {
+                "id": row["id"],
+                "turn": row["turn"],
+                "ar": row["ar"]["text"],
+                "speculative": row["speculative"]["text"],
+            }
+            for row in turns
+        ],
     }
     output.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n")
     return report

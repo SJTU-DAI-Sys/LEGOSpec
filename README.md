@@ -4,7 +4,11 @@
 
 **A Composable and Efficient Framework for Speculative Draft Design and Training**
 
-[Paper](https://arxiv.org/abs/2611.33004)
+<p align="center">
+  <a href="https://arxiv.org/abs/2611.33004"><img alt="Paper" src="https://img.shields.io/badge/Paper-arXiv-B31B1B?style=for-the-badge&logo=arxiv&logoColor=white"></a>
+  <a href="https://huggingface.co/collections/SJTU-DAI-Sys/legospec"><img alt="Hugging Face" src="https://img.shields.io/badge/Hugging%20Face-DFlux-FFD21E?style=for-the-badge&logo=huggingface&logoColor=black"></a>
+  <a href="https://github.com/SJTU-DAI-Sys/LEGOSpec/compare"><img alt="Pull Request" src="https://img.shields.io/badge/Pull%20Request-Welcome-2EA44F?style=for-the-badge&logo=github&logoColor=white"></a>
+</p>
 
 LEGOSpec trains and evaluates speculative draft models. Compose a draft from **Context**, **Backbone**, **Proposal**, and **Objective** components, using shared data preparation and training workflows.
 
@@ -22,7 +26,7 @@ and attention layout that differs from the target.
 recipe with a convolution-equipped SWA–GQA backbone, Residual Corrector, and
 hierarchical supervision.
 
-![LEGOSpec overview](assets/e23894b5ec5b84f8f76d9b42c0eb1140.png)
+![LEGOSpec overview](assets/overview.png)
 
 ## Install
 

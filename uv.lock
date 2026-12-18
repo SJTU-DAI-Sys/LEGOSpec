@@ -1293,7 +1293,7 @@ requires-dist = [
     { name = "pyyaml", marker = "extra == 'train'", specifier = ">=6.0" },
     { name = "rich", marker = "extra == 'train'" },
     { name = "safetensors" },
-    { name = "sglang", marker = "extra == 'sglang'", url = "https://github.com/SJTU-DAI-Sys/LEGOSpec/releases/download/sglang-0.5.21-dflux.2/sglang-0.5.21%2Bdflux.2-py3-none-any.whl" },
+    { name = "sglang", marker = "extra == 'sglang'", url = "https://github.com/SJTU-DAI-Sys/LEGOSpec/releases/download/sglang-0.5.21-dflux.4/sglang-0.5.21%2Bdflux.4-py3-none-any.whl" },
     { name = "sglang-kernel", marker = "extra == 'sglang'", specifier = "==0.4.7" },
     { name = "tilelang", marker = "sys_platform == 'linux' and extra == 'hopper'", specifier = "==0.1.12" },
     { name = "torch", specifier = "==2.13.0" },
@@ -3013,8 +3013,8 @@ wheels = [
 
 [[package]]
 name = "sglang"
-version = "0.5.21+dflux.2"
-source = { url = "https://github.com/SJTU-DAI-Sys/LEGOSpec/releases/download/sglang-0.5.21-dflux.2/sglang-0.5.21%2Bdflux.2-py3-none-any.whl" }
+version = "0.5.21+dflux.4"
+source = { url = "https://github.com/SJTU-DAI-Sys/LEGOSpec/releases/download/sglang-0.5.21-dflux.4/sglang-0.5.21%2Bdflux.4-py3-none-any.whl" }
 dependencies = [
     { name = "aiohttp" },
     { name = "anthropic" },
@@ -3094,7 +3094,7 @@ dependencies = [
     { name = "zstandard" },
 ]
 
-wheels = [{ url = "https://github.com/SJTU-DAI-Sys/LEGOSpec/releases/download/sglang-0.5.21-dflux.2/sglang-0.5.21%2Bdflux.2-py3-none-any.whl", hash = "sha256:c61c88bb69e0feea5a9cf919463fccc278efe9733909f2d30dbca54e21e8c7d5" }]
+wheels = [{ url = "https://github.com/SJTU-DAI-Sys/LEGOSpec/releases/download/sglang-0.5.21-dflux.4/sglang-0.5.21%2Bdflux.4-py3-none-any.whl", hash = "sha256:4aec3c801ec5d9312eca20c07c94c04fa489958de43476458372ff4ee55c6535" }]
 
 [package.metadata]
 requires-dist = [

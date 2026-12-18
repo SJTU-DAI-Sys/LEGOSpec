@@ -53,19 +53,10 @@ print(tokenizer.decode(output_ids[0, input_ids.shape[1]:], skip_special_tokens=T
 
 `load_hf` loads the installed `LegoSpecModel` implementation. `spec_generate` returns prompt plus generated IDs; `draft.get_last_decode_stats()` returns decode statistics. For feature and state interfaces, see [model structure](../../legospec/modeling/DESIGN.md).
 
-
-
 ## Benchmark evaluation
 
 Built-in datasets download automatically and convert to the same request format, using the DLite fields and prompt templates:
 
-- `gsm8k`: `openai/gsm8k`, main/test; question field; 128 records.
-- `math500`: `HuggingFaceH4/MATH-500`, test; problem field; 128 records.
-- `humaneval`: `openai/openai_humaneval`, test; code prompt; all 164 records.
-- `mbpp`: `google-research-datasets/mbpp`, sanitized/test; prompt field; 128 records.
-- `livecodebench`: `livecodebench/code_generation_lite`, test.jsonl and test2–test6.jsonl; problem plus starter code; 128 records.
-- `mt-bench`: `HuggingFaceH4/mt_bench_prompts`, train; all 80 records, retaining every user turn.
-- `alpaca`: `tatsu-lab/alpaca`, train; instruction plus nonempty input; 128 records.
 - `longbench_v2`: `zai-org/LongBench-v2`, train; open-ended `context` + `question` (no choices); keep rows whose prompt is 32K–100K target tokens; at most 50 rows per `domain`.
 - `swe_bench_oracle`: `princeton-nlp/SWE-bench_oracle`, test; oracle `text` field; same 32K–100K filter; at most 50 rows.
 
@@ -166,9 +157,8 @@ python -m scripts.eval.sglang_generate \
 
 ### Qwen4 DFlux
 
-Use the Qwen4-enabled source environment described in
-[Qwen4 setup](../../docs/QWEN4_TRAINING.md). The earlier `dflux.1` wheel does
-not contain these Qwen4 integrations.
+Use the Qwen4-enabled SGLang wheel. See [mHC hidden-state capture](../../docs/MHC_HIDDEN_STATES.md)
+for the feature contract. The earlier `dflux.1` wheel lacks Qwen4 support.
 
 ```bash
 python -m scripts.eval.sglang_benchmark \

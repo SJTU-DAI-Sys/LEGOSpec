@@ -7,6 +7,7 @@ from typing import Any
 from transformers import AutoConfig, PretrainedConfig, Qwen3Config
 
 QWEN35_MODEL_TYPES = {"qwen3_5", "qwen3_5_moe"}
+GLM5_NEXT_MODEL_TYPES = {"glm5_next", "glm5_next_text"}
 
 
 def get_pretrained_config_dict(
@@ -141,6 +142,31 @@ def _qwen35_text_dict_to_qwen3_config(
     return config
 
 
+def _glm5_next_text_dict_to_qwen3_config(outer_config):
+    """Normalize draft metadata without treating MLA's head_dim=0 as GQA."""
+    text = outer_config.get("text_config", outer_config)
+    hidden = int(text["hidden_size"])
+    heads = int(text["num_attention_heads"])
+    values = dict(text)
+    values.update(
+        model_type="qwen3",
+        head_dim=hidden // heads,
+        num_key_value_heads=int(text.get("num_key_value_heads", heads)),
+        intermediate_size=int(text.get("intermediate_size", 3 * hidden)),
+        layer_types=["full_attention"] * int(text["num_hidden_layers"]),
+        use_sliding_window=False,
+        rope_theta=10000.0,
+        rope_parameters={"rope_type": "default", "rope_theta": 10000.0},
+    )
+    # These describe the frozen target, never the trainable dense draft.
+    for name in ("linear_attn_config", "quantization_config", "auto_map"):
+        values.pop(name, None)
+    config = Qwen3Config(**values)
+    config.target_source_model_type = "glm5_next"
+    config.context_feature_contract = "attention_input_after_mhc_rmsnorm"
+    return config
+
+
 def load_text_model_config(
     pretrained_model_name_or_path: str,
     *,
@@ -153,7 +179,13 @@ def load_text_model_config(
         cache_dir=cache_dir,
         trust_remote_code=trust_remote_code,
     )
-    if is_qwen35_model_type(raw_config.get("model_type")) or raw_config.get("model_type") == "qwen4_moe":
+    if raw_config.get("model_type") in GLM5_NEXT_MODEL_TYPES:
+        return _glm5_next_text_dict_to_qwen3_config(raw_config)
+
+    if (
+        is_qwen35_model_type(raw_config.get("model_type"))
+        or raw_config.get("model_type") == "qwen4_moe"
+    ):
         return _qwen35_text_dict_to_qwen3_config(raw_config)
 
     config = AutoConfig.from_pretrained(

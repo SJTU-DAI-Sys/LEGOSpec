@@ -198,3 +198,84 @@ def test_generation_preserves_budgeted_reasoning_and_usage(
     assert assistant["reasoning_content"] == thinking
     assert assistant["finish_reason"] == "length"
     assert assistant["usage"]["completion_tokens"] == 8192
+
+def test_native_capture_packs_directly_and_honors_capture_hidden_mode():
+    from sglang.srt.model_executor.forward_batch_info import CaptureHiddenMode
+    from sglang.srt.models.qwen4_exp import (
+        Qwen4ExpForConditionalGeneration,
+        Qwen4ExpLayerExtensionMixin,
+        Qwen4ExpVLModel,
+    )
+
+    class StubLayer:
+        ple = None
+        hc_count = 2
+        hidden_size = 4
+
+        def __init__(self, offset):
+            self.offset = offset
+            self._capture_attn_mixed = False
+            self._dflux_capture_slots = []
+            self._attn_mixed_hidden_states = None
+            self.attn_hyper_connection = SimpleNamespace(
+                mix=lambda h: (h[:, :4] + self.offset, (h, h))
+            )
+
+        def __call__(self, *, hidden_states, residual, forward_batch, ple_batch=None, dflux_capture=None, **_):
+            mixed, res = Qwen4ExpLayerExtensionMixin._prepare_qwen4_exp_attn(
+                self, hidden_states, residual, forward_batch,
+                ple_batch=ple_batch, dflux_capture=dflux_capture,
+            )
+            return torch.cat([mixed, mixed], dim=-1), res
+
+    vl = object.__new__(Qwen4ExpVLModel)
+    torch.nn.Module.__init__(vl)
+    vl.pp_group = SimpleNamespace(is_first_rank=True, is_last_rank=True)
+    vl.embed_tokens = lambda ids: torch.arange(ids.numel() * 4, dtype=torch.float32).view(-1, 4)
+    vl.has_ple = False
+    vl.ple_ngram_size = None
+    vl.ple_ngram_eos_token_id = None
+    vl._start_layer = 0
+    vl._end_layer = 3
+    vl.layers = [StubLayer(10.0), StubLayer(20.0), StubLayer(30.0)]
+    vl.hyper_connection_mixer = SimpleNamespace(mix=lambda h: (h[:, :4] + 100.0, None))
+    vl._dflux_capture_layer_ids = []
+    vl._last_dflux_hidden_states = None
+    vl.last_hc_hidden_states = None
+
+    cg = object.__new__(Qwen4ExpForConditionalGeneration)
+    torch.nn.Module.__init__(cg)
+    cg.model = vl
+    cg.pp_group = vl.pp_group
+    cg.set_dflux_layers_to_capture([2, 0])
+
+    assert cg.capture_aux_hidden_states is True
+    ids = torch.tensor([0, 1])
+
+    # CaptureHiddenMode.NULL skips capture completely.
+    null_batch = SimpleNamespace(
+        input_ids=ids,
+        capture_hidden_mode=CaptureHiddenMode.NULL,
+        forward_mode=SimpleNamespace(is_idle=lambda: False),
+        mm_input_embeds=None,
+    )
+    final_null, aux_null = vl.forward(ids, ids, null_batch)
+    assert aux_null is None
+    assert all(layer._attn_mixed_hidden_states is None for layer in vl.layers)
+
+    # CaptureHiddenMode.FULL packs directly into one [tokens, K * hidden] tensor in requested order.
+    full_batch = SimpleNamespace(
+        input_ids=ids,
+        capture_hidden_mode=CaptureHiddenMode.FULL,
+        forward_mode=SimpleNamespace(is_idle=lambda: False),
+        mm_input_embeds=None,
+    )
+    final_full, aux_full = vl.forward(ids, ids, full_batch)
+    base = vl.embed_tokens(ids)
+    expected_layer0 = base + 10.0
+    expected_layer2 = base + 60.0
+    assert aux_full.shape == (2, 8)
+    torch.testing.assert_close(aux_full[:, :4], expected_layer2)
+    torch.testing.assert_close(aux_full[:, 4:], expected_layer0)
+    torch.testing.assert_close(final_full, expected_layer2 + 100.0)
+    assert all(layer._attn_mixed_hidden_states is None for layer in vl.layers)

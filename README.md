@@ -83,8 +83,8 @@ descriptions for that feature.
 ## Qwen4 and tools
 
 Qwen4 uses the native SGLang target adapter and segment tokenizer for training,
-feature capture and DFlux inference. Follow [Qwen4 setup](docs/QWEN4_TRAINING.md)
-and the [SGLang wheel guide](integrations/sglang/README.md). The pinned release
+feature capture and DFlux inference. See [mHC hidden-state capture](docs/MHC_HIDDEN_STATES.md)
+and the [SGLang wheel guide](sglang/README.md). The pinned release
 wheel is installed automatically by `uv sync --extra sglang`.
 
 Structured conversations preserve tool schemas, calls and replies. Engine-native

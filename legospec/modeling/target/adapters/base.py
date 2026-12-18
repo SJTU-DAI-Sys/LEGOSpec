@@ -103,7 +103,13 @@ def get_model_adapter(config):
         values = dict(config.get("text_config", config))
         values.setdefault("model_type", outer_type)
         config = SimpleNamespace(**values)
-        if outer_type in {"gemma4_unified", "qwen3_5", "qwen3_5_moe", "qwen4_moe"}:
+        if outer_type in {
+            "gemma4_unified",
+            "qwen3_5",
+            "qwen3_5_moe",
+            "qwen4_moe",
+            "glm5_next",
+        }:
             config.target_source_model_type = outer_type
     config = getattr(config, "text_config", config)
     model_type = getattr(
@@ -113,6 +119,10 @@ def get_model_adapter(config):
         from .gemma import GemmaTargetAdapter
 
         return GemmaTargetAdapter(config)
+    if model_type in {"glm5_next", "glm5_next_text"}:
+        from .glm5_next import Glm5NextTargetAdapter
+
+        return Glm5NextTargetAdapter(config)
     if model_type in {"qwen4_moe", "qwen4_moe_text"}:
         from .qwen4 import Qwen4TargetAdapter
 

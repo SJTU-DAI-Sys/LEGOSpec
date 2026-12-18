@@ -9,7 +9,8 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--draft-model")
     parser.add_argument("--trust-remote-code", action="store_true")
     parser.add_argument("--tp-size", type=int, default=1)
-    parser.add_argument("--attention-backend", default="fa3")
+    parser.add_argument("--attention-backend", default="auto",
+                        help="auto uses native target defaults, including GLM KDA/DSA")
     parser.add_argument("--context-length", type=int, default=8192)
     parser.add_argument("--max-total-tokens", type=int)
     parser.add_argument("--mem-fraction-static", type=float, default=0.8)
@@ -26,7 +27,7 @@ def add_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--multimodal", action="store_true")
     parser.add_argument("--enable-thinking", action="store_true")
     parser.add_argument(
-        "--reasoning-effort", choices=("off", "low", "medium", "high", "xhigh")
+        "--reasoning-effort", choices=("off", "low", "medium", "high", "xhigh", "max")
     )
 
 
@@ -51,6 +52,10 @@ def engine_options(args, *, speculative: bool) -> dict:
         "random_seed": args.seed,
         "log_level": "warning",
     }
+    if args.attention_backend == "auto":
+        # Hybrid targets own their attention backend and KV page geometry.
+        options.pop("attention_backend")
+        options.pop("page_size")
     if args.multimodal:
         options["enable_multimodal"] = True
     if speculative:
